@@ -31,7 +31,7 @@ fi
 
 # 2. Copy commands + engine
 mkdir -p "$CONFIG_BASE/musebox/lib"
-cp lib/musebox_preferences.py lib/musebox_radio.py lib/musebox_control.py lib/feedback.sh "$CONFIG_BASE/musebox/lib/"
+cp lib/musebox_preferences.py lib/musebox_radio.py lib/musebox_control.py lib/app.html lib/feedback.sh "$CONFIG_BASE/musebox/lib/"
 chmod +x "$CONFIG_BASE/musebox/lib/musebox_preferences.py" \
          "$CONFIG_BASE/musebox/lib/musebox_radio.py" \
          "$CONFIG_BASE/musebox/lib/musebox_control.py" \

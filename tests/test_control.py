@@ -72,7 +72,9 @@ class ControlServerTests(unittest.TestCase):
             base = f"http://127.0.0.1:{server.server_port}"
             home = urllib.request.urlopen(base + "/").read().decode()
             for marker in ("Mau dengar apa", "Liked Songs", "Disliked Songs",
-                           "History", "Baru diputar", "/search", "/start"):
+                           "History", "Baru diputar", "/search", "/start",
+                           "bottom-nav", "mini-dock", "view-player",
+                           "hashchange"):
                 self.assertIn(marker, home)
 
             page = urllib.request.urlopen(base + "/player").read().decode()
