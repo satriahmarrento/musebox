@@ -103,6 +103,36 @@ class RadioPolicyTests(unittest.TestCase):
                 counts = musebox_radio.recent_artist_counts()
         self.assertEqual(counts, {"artist b": 1, "artist a": 1})
 
+    def test_stale_cached_403_url_is_replaced_with_fresh_resolution(self):
+        cached = {"vid123": {"url": "https://stale.example/403", "ts": 9e18}}
+        with mock.patch.object(musebox_radio, "_cache_load", return_value=cached), \
+             mock.patch.object(musebox_radio, "_cache_delete") as cache_delete, \
+             mock.patch.object(musebox_radio, "probe_url", return_value=False), \
+             mock.patch.object(musebox_radio, "resolve_innertube",
+                               return_value=("https://fresh.example/audio", {"title": "T"})) as inner, \
+             mock.patch.object(musebox_radio, "_cache_store") as cache_store:
+            url, meta = musebox_radio.resolve_track("vid123")
+        self.assertEqual(url, "https://fresh.example/audio")
+        self.assertEqual(meta["title"], "T")
+        cache_delete.assert_called_once_with("vid123")
+        inner.assert_called_once_with("vid123", force_visitor=False)
+        cache_store.assert_called_once()
+
+    def test_ytdlp_fallback_skips_validated_bad_urls(self):
+        outputs = {
+            "251": "https://bad.example/403\n",
+            "140": "https://good.example/audio\n",
+        }
+        def fake_run(args, **kwargs):
+            fmt = args[args.index("-f") + 1]
+            return type("P", (), {"stdout": outputs.get(fmt, "")})()
+        with mock.patch.object(musebox_radio.subprocess, "run", side_effect=fake_run) as run, \
+             mock.patch.object(musebox_radio, "probe_url",
+                               side_effect=lambda url: "good.example" in url):
+            url = musebox_radio.resolve_ytdlp("vid123")
+        self.assertEqual(url, "https://good.example/audio")
+        self.assertEqual(run.call_count, 2)
+
     def test_recommendations_favor_liked_artists_and_cooldown_recent_tracks(self):
         rows = [
             {"id": "liked", "title": "Liked artist", "artist": "Artist A"},

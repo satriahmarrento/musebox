@@ -15,6 +15,7 @@ Musebox is the successor to `yt-cli`. The old terminal-centered flow is replaced
 - **Smarter next-track engine** — blends the current radio only with liked tracks whose artist is already connected to that radio/current artist (no cross-genre mixing), caps and rotates repeated artists, adds discovery for connected unseen artists, cools down recent plays, and weights likes/dislikes/skips with capped affinity so one favourite artist can't dominate.
 - **Bans are enforced** — banned tracks never enter new queues and are removed from upcoming entries if banned mid-session.
 - **Continuous queue** — the station keeps fetching fresh recommendations instead of stopping after a fixed 20-track list.
+- **Validated streams** — every resolved audio URL is probed before queueing; stale/403 URLs are refreshed with a new visitor token or fall back to validated yt-dlp audio formats.
 - **One session** — starting `musebox` again cleanly stops the previous session; no double audio.
 - **Local data** — preferences and history live in `~/.config/musebox/`.
 - **Migration** — install automatically carries over your old `yt-cli` / `ytfzf` taste profile once.

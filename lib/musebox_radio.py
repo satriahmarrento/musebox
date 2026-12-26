@@ -325,10 +325,23 @@ def get_visitor(force=False):
         return value
 
 
-def resolve_innertube(video_id):
-    """Return (best audio URL, metadata) from the player API (~0.2s, no yt-dlp)."""
+def probe_url(url, timeout=8):
+    """Check that a media URL is actually playable (not a stale 403)."""
+    if not url:
+        return False
+    try:
+        req = Request(url, headers={"User-Agent": PLAYER_UA,
+                                    "Range": "bytes=0-1", "Accept": "*/*"})
+        with urlopen(req, timeout=timeout) as resp:
+            return resp.status in (200, 206)
+    except Exception:
+        return False
+
+
+def resolve_innertube(video_id, force_visitor=False):
+    """Return (validated audio URL, metadata) from the player API."""
     for attempt in (0, 1):
-        visitor = get_visitor(force=attempt == 1)
+        visitor = get_visitor(force=force_visitor or attempt == 1)
         if not visitor:
             continue
         client = dict(PLAYER_CONTEXT["client"], visitorData=visitor)
@@ -345,13 +358,18 @@ def resolve_innertube(video_id):
         audio = [f for f in fmts
                  if (f.get("mimeType") or "").startswith("audio") and f.get("url")]
         if audio:
-            # Highest bitrate = Opus 251 / AAC 140, the best YT offers this client.
+            # Highest bitrate first; if that signed URL 403s, try the next format
+            # and finally refresh the visitor token for freshly signed URLs.
             audio.sort(key=lambda f: int(f.get("bitrate", 0) or 0), reverse=True)
             details = data.get("videoDetails") or {}
             meta = {"title": details.get("title", ""),
                     "artist": details.get("author", ""),
                     "duration": details.get("lengthSeconds", "")}
-            return audio[0]["url"], meta
+            for fmt in audio:
+                candidate = fmt.get("url")
+                if candidate and probe_url(candidate):
+                    return candidate, meta
+            continue
         status = (data.get("playabilityStatus") or {}).get("status")
         if status != "LOGIN_REQUIRED":
             return None, {}
@@ -369,21 +387,39 @@ def resolve_ytdlp(video_id):
             continue
         for line in (proc.stdout or "").splitlines():
             line = line.strip()
-            if line.startswith("http"):
+            if line.startswith("http") and probe_url(line):
                 return line
     return None
 
 
-def resolve_track(video_id):
-    """Return (url, metadata) using cache, then player API, then yt-dlp."""
-    with CACHE_LOCK:
-        cached = _cache_load().get(video_id)
-    if cached and time.time() - cached.get("ts", 0) < CACHE_TTL and cached.get("url"):
-        return cached["url"], cached
+def _cache_delete(video_id):
+    try:
+        with CACHE_LOCK:
+            data = _cache_load()
+            if video_id not in data:
+                return
+            data.pop(video_id, None)
+            tmp = CACHE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            os.replace(tmp, CACHE_PATH)
+    except Exception:
+        pass
 
-    url, meta = resolve_innertube(video_id)
+
+def resolve_track(video_id, force_fresh=False):
+    """Return (validated URL, metadata) from cache, player API, then yt-dlp."""
+    if not force_fresh:
+        with CACHE_LOCK:
+            cached = _cache_load().get(video_id)
+        if cached and time.time() - cached.get("ts", 0) < CACHE_TTL and cached.get("url"):
+            if probe_url(cached["url"]):
+                return cached["url"], cached
+            _cache_delete(video_id)  # stale 403 URL from an older token/session
+
+    url, meta = resolve_innertube(video_id, force_visitor=force_fresh)
     if not url:
-        url, meta = resolve_ytdlp(video_id), {}
+        url, meta = resolve_ytdlp(video_id), meta or {}
     if url:
         _cache_store(video_id, url, meta)
     return url, meta

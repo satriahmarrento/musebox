@@ -85,12 +85,37 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
             rng = self.headers.get("Range")
             if rng:
                 headers["Range"] = rng
+
+            def open_upstream(target):
+                req = urllib.request.Request(target, headers=headers)
+                return urllib.request.urlopen(req, timeout=25)
+
             try:
-                req = urllib.request.Request(url, headers=headers)
-                upstream = urllib.request.urlopen(req, timeout=25)
+                upstream = open_upstream(url)
             except urllib.error.HTTPError as exc:
-                self._send(exc.code, "upstream error", "text/plain; charset=utf-8")
-                return
+                if exc.code in (403, 410):
+                    try:
+                        fresh = resolver(video_id, force_fresh=True)
+                        fresh_url = fresh[0] if isinstance(fresh, tuple) else fresh
+                    except TypeError:
+                        fresh_url = None
+                    except Exception:
+                        fresh_url = None
+                    if fresh_url:
+                        try:
+                            upstream = open_upstream(fresh_url)
+                        except urllib.error.HTTPError as exc2:
+                            self._send(exc2.code, "upstream error", "text/plain; charset=utf-8")
+                            return
+                        except Exception:
+                            self._send(502, "upstream unreachable", "text/plain; charset=utf-8")
+                            return
+                    else:
+                        self._send(exc.code, "upstream error", "text/plain; charset=utf-8")
+                        return
+                else:
+                    self._send(exc.code, "upstream error", "text/plain; charset=utf-8")
+                    return
             except Exception:
                 self._send(502, "upstream unreachable", "text/plain; charset=utf-8")
                 return
