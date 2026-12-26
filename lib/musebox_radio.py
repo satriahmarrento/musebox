@@ -134,14 +134,50 @@ def fetch_queue(seed_id, limit=20):
 
 
 def recent_track_ids(limit=120):
-    """Return recent history IDs without loading the whole history file."""
+    """Return recent played track IDs (play events only), newest first."""
     path = os.path.join(CONFIG_DIR, "history.jsonl")
+    ids = set()
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            rows = deque(handle, maxlen=limit)
-        return {json.loads(row).get("id") for row in rows if row.strip()}
+            rows = deque(handle, maxlen=max(limit * 3, 120))
+        for line in reversed(rows):
+            try:
+                event = json.loads(line)
+            except Exception:
+                continue
+            if event.get("kind") == "play" and event.get("id"):
+                ids.add(event["id"])
+                if len(ids) >= limit:
+                    break
     except Exception:
-        return set()
+        pass
+    return ids
+
+
+def recent_artist_counts(limit=80):
+    """Play counts per artist over recent history, used as a rotation cooldown."""
+    path = os.path.join(CONFIG_DIR, "history.jsonl")
+    counts = {}
+    plays = 0
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            rows = deque(handle, maxlen=max(limit * 3, 200))
+        for line in reversed(rows):
+            try:
+                event = json.loads(line)
+            except Exception:
+                continue
+            if event.get("kind") != "play":
+                continue
+            artist = (event.get("artist") or "").strip().lower()
+            if artist:
+                counts[artist] = counts.get(artist, 0) + 1
+            plays += 1
+            if plays >= limit:
+                break
+    except Exception:
+        pass
+    return counts
 
 
 def filter_banned(rows, banned, seen=()):
@@ -156,29 +192,54 @@ def filter_banned(rows, banned, seen=()):
     return result
 
 
-def rank_recommendations(rows, preferences, recent=(), previous_artist=""):
-    """Taste-weighted shuffle: liked artists rise, recent plays and repeats fall."""
+def rank_recommendations(rows, preferences, recent=(), previous_artist="",
+                         recent_artists=None):
+    """Taste-weighted shuffle with artist cooldowns and discovery.
+
+    Signals: liked/disliked tracks, artist affinity (capped), recent-track
+    cooldown, recent-artist rotation, per-batch artist cap, unseen-artist
+    discovery bonus, and a small exploration term from score_track.
+    """
     now = time.time()
     recent = set(recent)
+    recent_artists = recent_artists or {}
     candidates = list(rows)
     fresh = [row for row in candidates if row["id"] not in recent]
     if fresh:
         candidates = fresh
 
     ordered = []
+    batch_artists = {}
     while candidates:
         scores = []
         for row in candidates:
             value = prefs.score_track(row, preferences, now)
             artist = (row.get("artist") or "").strip().lower()
-            if previous_artist and artist and artist == previous_artist.lower():
-                value -= 45
+            track = preferences.get("tracks", {}).get(row["id"], {})
+            affinity = float(preferences.get("artists", {}).get(artist, 0)) if artist else 0.0
+            if artist:
+                # Rotation: artists heard a lot recently get pushed down.
+                value -= 16.0 * min(6, recent_artists.get(artist, 0))
+                value -= 28.0 * batch_artists.get(artist, 0)
+                if batch_artists.get(artist, 0) >= 2:
+                    value -= 140.0
+                if previous_artist and artist == previous_artist.strip().lower():
+                    value -= 40.0
+                if artist not in recent_artists and affinity > -1.0:
+                    value += 12.0  # discovery: introduce an artist not heard lately
+                if affinity < -2.0:
+                    value -= 35.0 * min(3.0, abs(affinity) / 2.0)
+            elif float(track.get("plays", 0)) == 0:
+                value += 5.0
             scores.append(value)
         floor = min(scores)
         weights = [max(1.0, score - floor + 1.0) for score in scores]
         index = random.choices(range(len(candidates)), weights=weights, k=1)[0]
         row = candidates.pop(index)
         ordered.append(row)
+        artist = (row.get("artist") or "").strip().lower()
+        if artist:
+            batch_artists[artist] = batch_artists.get(artist, 0) + 1
         previous_artist = row.get("artist") or previous_artist
     return ordered
 
@@ -590,6 +651,20 @@ def recent_tracks(limit=8):
     return rows
 
 
+def liked_seed_ids(preferences, banned=()):
+    """Video IDs of tracks the user liked, strongest first, minus bans."""
+    blocked = set(banned)
+    rows = []
+    for video_id, track in preferences.get("tracks", {}).items():
+        if video_id in blocked:
+            continue
+        likes = int(track.get("likes") or 0)
+        if likes > 0:
+            rows.append((likes, video_id))
+    rows.sort(key=lambda item: (-item[0], item[1]))
+    return [video_id for _, video_id in rows]
+
+
 def collection_rows(kind, limit=None):
     """Tracks you liked or disliked, newest-taste first."""
     if kind == "history":
@@ -909,10 +984,21 @@ def main():
             while player_alive():
                 preferences = prefs.load()
                 banned = set(preferences.get("banned", []))
+                base_seed = seed_id if (cursor != seed_id and random.random() < 0.25) else cursor
                 try:
-                    candidates = fetch_queue(cursor, limit)
+                    candidates = fetch_queue(base_seed, limit)
                 except Exception:
                     candidates = []
+                # Blend a second radio fed by one of the user's liked tracks,
+                # so "next" is not just a chain of one ever-drifting seed.
+                liked_ids = liked_seed_ids(preferences, banned)
+                if liked_ids and random.random() < 0.65:
+                    secondary = random.choice(liked_ids[:min(len(liked_ids), 30)])
+                    if secondary != base_seed:
+                        try:
+                            candidates.extend(fetch_queue(secondary, max(8, limit // 2)))
+                        except Exception:
+                            pass
                 candidates = filter_banned(candidates, banned, session_ids)
 
                 if not candidates:
@@ -928,7 +1014,8 @@ def main():
 
                 empty_batches = 0
                 ordered = rank_recommendations(
-                    candidates, preferences, recent_ids, last_artist
+                    candidates, preferences, recent_ids, last_artist,
+                    recent_artists=recent_artist_counts()
                 )
                 queued = False
                 for track in ordered:

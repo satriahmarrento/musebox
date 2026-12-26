@@ -40,6 +40,43 @@ class RadioPolicyTests(unittest.TestCase):
         self.assertEqual(liked[0]["count"], 2)
         self.assertEqual([row["id"] for row in disliked], ["bbbbbb2"])
 
+    def test_rank_rotates_recent_artists_and_caps_same_artist(self):
+        rows = [
+            {"id": "a1", "title": "A1", "artist": "Artist A"},
+            {"id": "a2", "title": "A2", "artist": "Artist A"},
+            {"id": "a3", "title": "A3", "artist": "Artist A"},
+            {"id": "a4", "title": "A4", "artist": "Artist A"},
+            {"id": "b1", "title": "B1", "artist": "Artist B"},
+            {"id": "c1", "title": "C1", "artist": "Artist C"},
+        ]
+        prefs = {"artists": {"artist a": 3}, "tracks": {}, "seed_uses": {}, "banned": []}
+        random.seed(4)
+        ranked = musebox_radio.rank_recommendations(
+            rows, prefs, previous_artist="Artist A", recent_artists={"artist a": 6}
+        )
+        top4 = [row["artist"] for row in ranked[:4]]
+        self.assertLessEqual(top4.count("Artist A"), 2)
+        self.assertIn("Artist B", top4)
+        self.assertIn(ranked[0]["artist"], ("Artist B", "Artist C"))
+        self.assertNotEqual(ranked[0]["artist"], "Artist A")
+
+    def test_liked_seed_ids_sort_by_likes_and_skip_banned(self):
+        prefs = {"tracks": {
+            "z": {"likes": 1}, "a": {"likes": 3}, "banned": {"likes": 5},
+            "none": {"plays": 2},
+        }}
+        self.assertEqual(musebox_radio.liked_seed_ids(prefs, {"banned"}), ["a", "z"])
+
+    def test_recent_artist_counts_reads_recent_plays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "history.jsonl"), "w", encoding="utf-8") as handle:
+                handle.write('{"kind":"play","id":"x","artist":"Artist A"}\n')
+                handle.write('{"kind":"like","id":"x","artist":"Artist A"}\n')
+                handle.write('{"kind":"play","id":"y","artist":"Artist B"}\n')
+            with mock.patch.object(musebox_radio, "CONFIG_DIR", tmp):
+                counts = musebox_radio.recent_artist_counts()
+        self.assertEqual(counts, {"artist b": 1, "artist a": 1})
+
     def test_recommendations_favor_liked_artists_and_cooldown_recent_tracks(self):
         rows = [
             {"id": "liked", "title": "Liked artist", "artist": "Artist A"},

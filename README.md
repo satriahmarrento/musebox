@@ -12,7 +12,7 @@ Musebox is the successor to `yt-cli`. The old terminal-centered flow is replaced
 - **Spotify-style home & library** — search songs/artists, mood shortcuts, recently played shelf, **Liked Songs**, **Disliked Songs**, history playlist, and favourite-artist chips; tap any track to start radio from it.
 - **Native Chrome media controls** — audio is played by the browser itself, so Chrome shows the media notification / lock-screen controls like YouTube Music: play, pause, next, previous, artwork, title, and artist.
 - **Exact-first radio** — `musebox "coldplay yellow"` plays the matching track first, then continues into a shuffled personalized station.
-- **Taste-aware shuffle** — likes, dislikes, skips, bans, and recent plays weight future recommendations.
+- **Smarter next-track engine** — blends the current radio with radios from your liked tracks, caps and rotates repeated artists, adds discovery for unseen artists, cools down recent plays, and weights likes/dislikes/skips with capped affinity so one favourite artist can't dominate.
 - **Bans are enforced** — banned tracks never enter new queues and are removed from upcoming entries if banned mid-session.
 - **Continuous queue** — the station keeps fetching fresh recommendations instead of stopping after a fixed 20-track list.
 - **One session** — starting `musebox` again cleanly stops the previous session; no double audio.

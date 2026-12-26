@@ -7,6 +7,7 @@ ones you skip. All state lives in ~/.config/musebox/preferences.json.
 """
 
 import json
+import math
 import os
 import random
 import re
@@ -144,11 +145,15 @@ def score_track(row, data, now):
     affinity = float(data["artists"].get(artist_key, 0))
 
     value = 100.0
-    value += affinity * 12.0
+    # tanh keeps a single favourite artist strong without letting it drown
+    # out every other signal in the pool.
+    value += 55.0 * math.tanh(affinity / 5.0)
     value += float(track.get("likes", 0)) * 25.0
     value -= float(track.get("dislikes", 0)) * 22.0
     value -= float(track.get("skips", 0)) * 10.0
     value -= float(data["seed_uses"].get(row["id"], 0)) * 6.0
+    if float(track.get("plays", 0)) == 0:
+        value += 8.0
 
     last = track.get("last_play")
     if last:
@@ -162,7 +167,7 @@ def score_track(row, data, now):
         value -= 1000.0
 
     # Exploration keeps the radio from collapsing into one artist.
-    value += random.random() * 30.0
+    value += random.random() * 18.0
     return value
 
 
