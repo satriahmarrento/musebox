@@ -51,7 +51,7 @@ body::after {
   background: linear-gradient(180deg, oklch(11% 0.02 268 / .76) 0%, oklch(9% 0.02 268 / .96) 76%);
   pointer-events: none;
 }
-#audio { display: none; }
+#audio { position: fixed; left: -10px; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .topbar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 9px; padding: max(16px, env(safe-area-inset-top)) 20px 12px; background: oklch(11% 0.02 268 / .8); backdrop-filter: blur(14px); }
 .brand { font-size: 1rem; font-weight: 750; letter-spacing: -.01em; color: var(--text); text-decoration: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px oklch(84% 0.19 145 / .16); }
@@ -173,6 +173,8 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: var(--pr
 #p-like:hover { color: oklch(84% 0.15 12); border-color: oklch(46% 0.1 12); }
 #p-dislike:hover { color: oklch(82% 0.13 240); border-color: oklch(46% 0.09 240); }
 #p-ban:hover { color: var(--danger); border-color: oklch(44% 0.11 22); }
+.player-inner .section { margin: 2px 0; }
+.player-inner .section h2 { font-size: 1rem; }
 .footer { display: flex; justify-content: center; }
 #p-stop { border: 0; background: transparent; color: var(--faint); font: inherit; font-size: .78rem; padding: 9px 16px; border-radius: 10px; cursor: pointer; }
 #p-stop:hover { color: var(--text); background: var(--surface); }
@@ -329,6 +331,10 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
         <button class="chip" id="p-dislike" type="button"><svg class="icon"><use href="#i-thumb"/></svg><span>Dislike</span></button>
         <button class="chip" id="p-ban" type="button"><svg class="icon"><use href="#i-ban"/></svg><span>Ban</span></button>
       </section>
+      <section class="section queue-section" aria-label="Berikutnya">
+        <div class="section-head"><h2>Berikutnya</h2></div>
+        <div class="rows" id="p-queue"></div>
+      </section>
       <div class="footer"><button id="p-stop" type="button">Hentikan radio</button></div>
     </div>
   </section>
@@ -357,8 +363,10 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
 const $ = (id) => document.getElementById(id);
 const audio = $("audio");
 const ms = "mediaSession" in navigator ? navigator.mediaSession : null;
+const AUDIO_KEY = "musebox:audio-ready";
 const S = {
   data: null, state: null, audioReady: false, audioTrackId: "", mediaTrackId: "",
+  endedFor: "", queueFor: "", queueSig: "",
   stopped: false, starting: null, searchSeq: 0, searchQuery: "", searchedQuery: "",
   lastMainView: "home", lastArtId: "", dockArtId: "", toastTimer: null, stopTimer: null
 };
@@ -395,6 +403,8 @@ function applyRoute() {
   $("nav-library").classList.toggle("active", view === "library");
   if (view === "list") renderCollection(kind);
   if (view === "search" && S.searchQuery && S.searchQuery !== S.searchedQuery) runSearch(S.searchQuery);
+  if ((view === "home" || view === "library") && !S.data) loadHome();
+  if (view === "player") loadQueue();
   window.scrollTo(0, 0);
 }
 function go(hash) {
@@ -564,6 +574,7 @@ function syncAudio(s, forceSeek) {
   const paused = Boolean(s.paused);
   if (s.id !== S.audioTrackId) {
     S.audioTrackId = s.id;
+    S.endedFor = "";
     const seekTo = Number(s.position) || 0;
     const wantPlay = !paused;
     audio.src = "/stream/" + encodeURIComponent(s.id);
@@ -574,6 +585,7 @@ function syncAudio(s, forceSeek) {
     }, { once: true });
     return;
   }
+  if (S.endedFor === s.id) return;
   if (forceSeek) {
     const pos = Number(s.position) || 0;
     if (pos > 0 && (!audio.duration || pos < audio.duration - 0.5)) { try { audio.currentTime = pos; } catch (e) {} }
@@ -593,11 +605,32 @@ async function enableBrowserAudio() {
   if (!s || !s.id) { toast("Belum ada lagu yang diputar"); return; }
   try { await fetch("/action/browser-audio", { cache: "no-store" }); } catch (e) { toast("Koneksi terputus"); return; }
   S.audioReady = true;
+  try { sessionStorage.setItem(AUDIO_KEY, "1"); } catch (e) {}
   $("gate").classList.add("hidden");
   $("dock-arm").classList.add("hidden");
   syncAudio(s, true);
   if (!s.paused) audio.play().catch(() => {});
   refreshState();
+}
+async function restoreBrowserAudio() {
+  let wanted = false;
+  try { wanted = sessionStorage.getItem(AUDIO_KEY) === "1"; } catch (e) {}
+  if (!wanted || S.audioReady || S.stopped) return;
+  const s = S.state || await api("/state").catch(() => null);
+  if (!s || !s.id) return;
+  S.audioReady = true;
+  $("gate").classList.add("hidden");
+  $("dock-arm").classList.add("hidden");
+  syncAudio(s, true);
+  if (!s.paused) {
+    try { await audio.play(); }
+    catch (e) {
+      S.audioReady = false;
+      $("gate").classList.remove("hidden");
+      $("dock-arm").classList.remove("hidden");
+      try { sessionStorage.removeItem(AUDIO_KEY); } catch (_) {}
+    }
+  }
 }
 function updateArtwork(id) {
   if (id === S.lastArtId) return;
@@ -645,6 +678,7 @@ async function refreshState() {
   }
 
   syncAudio(s, false);
+  if (s.id && !$("view-player").hidden && s.id !== S.queueFor) { S.queueFor = s.id; loadQueue(); }
   if (ms && S.audioReady) {
     if (s.id && s.id !== S.mediaTrackId && typeof MediaMetadata !== "undefined") {
       S.mediaTrackId = s.id;
@@ -664,17 +698,32 @@ async function act(name) {
     if (name === "stop" && j && j.ok !== false) {
       S.stopped = true; S.audioReady = false;
       audio.pause(); audio.removeAttribute("src"); audio.load(); S.audioTrackId = "";
+      try { sessionStorage.removeItem(AUDIO_KEY); } catch (e) {}
       if (ms) { ms.metadata = null; ms.playbackState = "none"; }
+      $("gate").classList.remove("hidden");
+      $("dock-arm").classList.remove("hidden");
+      $("p-queue").replaceChildren();
       $("p-title").textContent = "Radio dihentikan"; $("p-artist").textContent = "";
       $("status").textContent = "Berhenti";
       return;
     }
+    if (["like", "dislike", "ban", "skip"].includes(name)) loadHome();
     await refreshState();
   } catch (e) { toast("Koneksi terputus"); }
 }
 function requireAudio(fn) {
   if (!S.audioReady) { enableBrowserAudio(); return; }
   fn();
+}
+async function loadQueue() {
+  try {
+    const q = await api("/queue-data");
+    const rows = q.upcoming || [];
+    const sig = rows.map((row) => row.id).join(",");
+    if (sig === S.queueSig) return;
+    S.queueSig = sig;
+    fillRows($("p-queue"), rows, "Tidak ada lagu berikutnya.", null);
+  } catch (e) {}
 }
 if (ms) {
   const bind = (name, fn) => { try { ms.setActionHandler(name, fn); } catch (e) {} };
@@ -684,7 +733,7 @@ if (ms) {
   bind("nexttrack", () => act("next"));
   bind("stop", () => act("stop"));
 }
-audio.addEventListener("ended", () => refreshState());
+audio.addEventListener("ended", () => { S.endedFor = S.audioTrackId; setTimeout(refreshState, 350); });
 audio.addEventListener("error", () => { if (S.audioReady) toast("Gagal memuat audio di browser"); });
 
 /* ---------- event wiring ---------- */
@@ -721,13 +770,18 @@ $("p-stop").addEventListener("click", () => {
   act("stop");
 });
 window.addEventListener("hashchange", applyRoute);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshState(); loadHome(); } });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { refreshState(); loadHome(); restoreBrowserAudio(); }
+});
+window.addEventListener("pageshow", () => { refreshState(); restoreBrowserAudio(); });
 
 if (location.pathname === "/player" && !location.hash) history.replaceState(null, "", "/#player");
 applyRoute();
 loadHome();
 refreshState();
+restoreBrowserAudio();
 setInterval(refreshState, 1000);
+setInterval(() => { if (!$("view-player").hidden) loadQueue(); }, 4000);
 </script>
 </body>
 </html>

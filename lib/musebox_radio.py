@@ -664,6 +664,15 @@ class RadioControl:
     def search(self, query):
         return prefs.search(query)
 
+    def queue(self):
+        pos = self._pos()
+        if pos is None:
+            pos = 0
+        with self.entries_lock:
+            items = [dict(row) for row in self.entries]
+        upcoming = items[pos + 1:pos + 9] if 0 <= pos < len(items) else []
+        return {"upcoming": upcoming}
+
     def start(self, video_id, title="", artist=""):
         if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
             return {"ok": False, "message": "ID lagu tidak valid"}

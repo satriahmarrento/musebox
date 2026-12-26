@@ -132,6 +132,9 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                 elif path == "/home-data":
                     self._send(200, json.dumps(controller.home()),
                                "application/json; charset=utf-8")
+                elif path == "/queue-data":
+                    self._send(200, json.dumps(controller.queue()),
+                               "application/json; charset=utf-8")
                 elif path == "/search":
                     query = (params.get("q") or [""])[0].strip()
                     results = controller.search(query) if query else []

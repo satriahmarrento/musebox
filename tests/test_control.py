@@ -62,6 +62,9 @@ class ControlServerTests(unittest.TestCase):
             def search(self, query):
                 return [{"id": "s12345", "title": "Result " + query, "artist": "A"}]
 
+            def queue(self):
+                return {"upcoming": [{"id": "next12", "title": "Next", "artist": "B"}]}
+
             def start(self, video_id, title="", artist=""):
                 self.calls.append("start:" + video_id)
                 return {"ok": True, "id": video_id}
@@ -85,6 +88,9 @@ class ControlServerTests(unittest.TestCase):
 
             home_data = json.loads(urllib.request.urlopen(base + "/home-data").read())
             self.assertEqual(home_data["liked"][0]["id"], "abc123")
+
+            queue = json.loads(urllib.request.urlopen(base + "/queue-data").read())
+            self.assertEqual(queue["upcoming"][0]["id"], "next12")
 
             results = json.loads(urllib.request.urlopen(base + "/search?q=test").read())
             self.assertEqual(results["results"][0]["title"], "Result test")
@@ -148,6 +154,10 @@ class RadioControlTests(unittest.TestCase):
         self.control.action("browser-audio")
         self.assertEqual(self.player.commands[-1], ("set_property", "mute", True))
         self.assertTrue(self.player.props["mute"])
+
+    def test_queue_returns_upcoming_tracks(self):
+        self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
+        self.assertEqual(self.control.queue()["upcoming"][0]["id"], "next1")
 
     def test_like_and_ban_feedback(self):
         with mock.patch.object(musebox_radio.prefs, "log_event") as log_event:
