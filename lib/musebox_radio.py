@@ -563,6 +563,49 @@ def label_for(track):
     return f"{title} — {artist}" if artist else title
 
 
+def recent_tracks(limit=8):
+    """Most recently played tracks from history, newest first, de-duplicated."""
+    path = os.path.join(CONFIG_DIR, "history.jsonl")
+    rows, seen = [], set()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = deque(handle, maxlen=500)
+        for line in reversed(lines):
+            try:
+                event = json.loads(line)
+            except Exception:
+                continue
+            if event.get("kind") != "play":
+                continue
+            video_id = event.get("id")
+            if not video_id or video_id in seen:
+                continue
+            seen.add(video_id)
+            rows.append({"id": video_id, "title": event.get("title", ""),
+                         "artist": event.get("artist", "")})
+            if len(rows) >= limit:
+                break
+    except Exception:
+        pass
+    return rows
+
+
+def collection_rows(kind, limit=None):
+    """Tracks you liked or disliked, newest-taste first."""
+    if kind == "history":
+        return recent_tracks(limit or 200)
+    data = prefs.load()
+    field = "likes" if kind == "liked" else "dislikes"
+    rows = []
+    for video_id, track in data.get("tracks", {}).items():
+        count = int(track.get(field) or 0)
+        if count > 0:
+            rows.append({"id": video_id, "title": track.get("title", ""),
+                         "artist": track.get("artist", ""), "count": count})
+    rows.sort(key=lambda row: (-row["count"], row["title"].lower()))
+    return rows[:limit] if limit else rows
+
+
 class RadioControl:
     """Adapter between the phone web remote and the active mpv playlist."""
     ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "browser-audio")
@@ -595,6 +638,47 @@ class RadioControl:
             "duration": self.player.query(self.player.sock, "duration") or 0.0,
             "paused": bool(self.player.query(self.player.sock, "pause")),
         }
+
+    def home(self):
+        data = prefs.load()
+        ranked = sorted(((name, float(score)) for name, score in data.get("artists", {}).items()
+                         if float(score) > 0), key=lambda item: item[1], reverse=True)[:8]
+        liked = collection_rows("liked")
+        disliked = collection_rows("disliked")
+        history = collection_rows("history", limit=200)
+        return {
+            "recent": history[:8],
+            "history": history,
+            "liked": liked,
+            "disliked": disliked,
+            "artists": [{"name": name, "score": score} for name, score in ranked],
+            "stats": {
+                "tracks": len(data.get("tracks", {})),
+                "banned": len(data.get("banned", [])),
+                "liked": len(liked),
+                "disliked": len(disliked),
+                "history": len(history),
+            },
+        }
+
+    def search(self, query):
+        return prefs.search(query)
+
+    def start(self, video_id, title="", artist=""):
+        if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            return {"ok": False, "message": "ID lagu tidak valid"}
+        write_current({"id": video_id, "title": title, "artist": artist, "duration": ""})
+        env = dict(os.environ)
+        env["MUSEBOX_NO_BROWSER"] = "1"
+        env["MUSEBOX_RESTART_DELAY"] = "0.6"
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.join(LIB_DIR, "musebox_radio.py"), video_id, "20"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                start_new_session=True)
+        except Exception as exc:
+            return {"ok": False, "message": f"Gagal memulai radio: {exc}"}
+        return {"ok": True, "id": video_id}
 
     def action(self, name):
         if name not in self.ACTIONS:
@@ -704,6 +788,9 @@ def main():
     else:
         seed_id = args[0]
         limit = int(args[1]) if len(args) > 1 else 20
+    delay = float(os.environ.get("MUSEBOX_RESTART_DELAY") or 0)
+    if delay > 0:
+        time.sleep(delay)
     player = None
     server = None
 
@@ -795,7 +882,7 @@ def main():
             server = musebox_control.start_server(control, port=port, resolver=resolve_track)
             control_url = f"http://127.0.0.1:{server.server_port}"
             write_control_url(control_url)
-            print(f"🎵 Musebox player: {control_url}", flush=True)
+            print(f"🎵 Musebox: {control_url}  (player: {control_url}/player)", flush=True)
             if os.environ.get("MUSEBOX_NO_BROWSER") != "1" and shutil.which("am"):
                 subprocess.Popen(
                     ["am", "start", "-a", "android.intent.action.VIEW", "-d", control_url],

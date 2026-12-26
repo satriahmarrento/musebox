@@ -6,7 +6,9 @@ Musebox is the successor to `yt-cli`. The old terminal-centered flow is replaced
 
 ## ✨ Features
 
-- **Browser-first player** — open a real web player at `http://127.0.0.1:8765` with cover art, ambient artwork backdrop, native progress bar, and touch-friendly controls.
+- **Spotify-style home** — `http://127.0.0.1:8765/` is a real home page: search songs/artists, recently played shelf, **Liked Songs**, **Disliked Songs**, history playlist, and favourite-artist chips, plus a bottom now-playing dock.
+- **Browser-first player** — the player lives at `http://127.0.0.1:8765/player` with cover art, ambient artwork backdrop, native progress bar, and touch-friendly controls.
+- **Library collections** — every liked/disliked/history list opens as a playlist view; tap any track to restart Musebox radio from that song.
 - **Native Chrome media controls** — audio is played by the browser itself, so Chrome shows the media notification / lock-screen controls like YouTube Music: play, pause, next, previous, artwork, title, and artist.
 - **Exact-first radio** — `musebox "coldplay yellow"` plays the matching track first, then continues into a shuffled personalized station.
 - **Taste-aware shuffle** — likes, dislikes, skips, bans, and recent plays weight future recommendations.
@@ -39,11 +41,15 @@ Requirements: Python 3, `mpv`, `curl`. `yt-dlp` is used as a fallback resolver.
 ## 🎮 Usage
 
 ```bash
-# Start a station and open the web player
+# Start a station (open home page in browser)
 musebox "coldplay yellow"
 
-# Reopen the web player while musebox is running
+# Reopen the Musebox home page while musebox is running
 musebox-control
+
+# Web player routes:
+#   http://127.0.0.1:8765/        Beranda / Home
+#   http://127.0.0.1:8765/player  Full player
 
 # Taste feedback (ID = YouTube video ID)
 musebox-like    VIDEO_ID "Title" "Artist"

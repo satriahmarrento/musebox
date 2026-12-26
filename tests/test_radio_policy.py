@@ -21,6 +21,25 @@ class RadioPolicyTests(unittest.TestCase):
         result = musebox_radio.filter_banned(rows, {"blocked"}, {"seen"})
         self.assertEqual([row["id"] for row in result], ["new"])
 
+    def test_collection_rows_split_liked_and_disliked_tracks(self):
+        data = {
+            "artists": {},
+            "tracks": {
+                "aaaaaa1": {"title": "Loved", "artist": "A", "likes": 2},
+                "bbbbbb2": {"title": "Nope", "artist": "B", "dislikes": 1},
+                "cccccc3": {"title": "Neutral", "artist": "C"},
+                "dddddd4": {"title": "Liked once", "artist": "D", "likes": 1},
+            },
+            "banned": [],
+            "seed_uses": {},
+        }
+        with mock.patch.object(musebox_radio.prefs, "load", return_value=data):
+            liked = musebox_radio.collection_rows("liked")
+            disliked = musebox_radio.collection_rows("disliked")
+        self.assertEqual([row["id"] for row in liked], ["aaaaaa1", "dddddd4"])
+        self.assertEqual(liked[0]["count"], 2)
+        self.assertEqual([row["id"] for row in disliked], ["bbbbbb2"])
+
     def test_recommendations_favor_liked_artists_and_cooldown_recent_tracks(self):
         rows = [
             {"id": "liked", "title": "Liked artist", "artist": "Artist A"},

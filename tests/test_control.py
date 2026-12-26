@@ -52,22 +52,50 @@ class ControlServerTests(unittest.TestCase):
                 self.calls.append(name)
                 return {"ok": True, "message": name}
 
+            def home(self):
+                return {"recent": [], "history": [],
+                        "liked": [{"id": "abc123", "title": "Liked", "artist": "A", "count": 1}],
+                        "disliked": [], "artists": [],
+                        "stats": {"tracks": 1, "banned": 0, "liked": 1,
+                                  "disliked": 0, "history": 0}}
+
+            def search(self, query):
+                return [{"id": "s12345", "title": "Result " + query, "artist": "A"}]
+
+            def start(self, video_id, title="", artist=""):
+                self.calls.append("start:" + video_id)
+                return {"ok": True, "id": video_id}
+
         controller = Controller()
         server = musebox_control.start_server(controller, port=0)
         try:
             base = f"http://127.0.0.1:{server.server_port}"
-            page = urllib.request.urlopen(base + "/").read().decode()
+            home = urllib.request.urlopen(base + "/").read().decode()
+            for marker in ("Mau dengar apa", "Liked Songs", "Disliked Songs",
+                           "History", "Baru diputar", "/search", "/start"):
+                self.assertIn(marker, home)
+
+            page = urllib.request.urlopen(base + "/player").read().decode()
             for marker in ("toggle", "prev", "next", "like", "dislike", "ban",
                            "mediaSession", "setActionHandler", "MediaMetadata",
                            "/art/", "/stream/", "id=\"audio\""):
                 self.assertIn(marker, page)
+
+            home_data = json.loads(urllib.request.urlopen(base + "/home-data").read())
+            self.assertEqual(home_data["liked"][0]["id"], "abc123")
+
+            results = json.loads(urllib.request.urlopen(base + "/search?q=test").read())
+            self.assertEqual(results["results"][0]["title"], "Result test")
+
+            started = json.loads(urllib.request.urlopen(base + "/start?id=abc123").read())
+            self.assertEqual(started["ok"], True)
 
             state = json.loads(urllib.request.urlopen(base + "/state").read())
             self.assertEqual(state["title"], "Song")
 
             result = json.loads(urllib.request.urlopen(base + "/action/next").read())
             self.assertEqual(result["ok"], True)
-            self.assertEqual(controller.calls, ["next"])
+            self.assertEqual(controller.calls, ["start:abc123", "next"])
 
             with mock.patch.object(musebox_control, "fetch_art", return_value=b"\xff\xd8jpeg"):
                 with urllib.request.urlopen(base + "/art/abc123.jpg") as art:
