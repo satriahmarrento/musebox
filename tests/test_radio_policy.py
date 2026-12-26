@@ -60,6 +60,32 @@ class RadioPolicyTests(unittest.TestCase):
         self.assertIn(ranked[0]["artist"], ("Artist B", "Artist C"))
         self.assertNotEqual(ranked[0]["artist"], "Artist A")
 
+    def test_related_liked_seeds_stay_in_current_artist_context(self):
+        prefs = {"tracks": {
+            "joji1": {"title": "Joji A", "artist": "Joji", "likes": 1},
+            "joji2": {"title": "Joji B", "artist": "Joji", "likes": 3},
+            "hiphop1": {"title": "Hip Hop", "artist": "Drake", "likes": 5},
+            "joji_banned": {"title": "Joji Banned", "artist": "Joji", "likes": 9},
+        }}
+        primary = [
+            {"id": "p1", "title": "Song", "artist": "Joji"},
+            {"id": "p2", "title": "Other", "artist": "Rex Orange County"},
+        ]
+        related = musebox_radio.related_liked_seed_ids(
+            prefs, primary, current_artist="Joji", banned={"joji_banned"}
+        )
+        self.assertEqual(related, ["joji2", "joji1"])
+
+    def test_pick_seed_does_not_inject_unrelated_liked_artists(self):
+        rows = [{"id": "seed1", "title": "Lofi", "artist": "Artist A"}]
+        data = {"artists": {"some other artist": 9.0}, "tracks": {}, "seed_uses": {},
+                "banned": []}
+        with mock.patch.object(musebox_preferences, "search", return_value=rows) as search:
+            with mock.patch.object(musebox_preferences, "load", return_value=data):
+                with mock.patch.object(musebox_preferences, "save"):
+                    self.assertEqual(musebox_preferences.pick_seed("lofi"), "seed1")
+        search.assert_called_once_with("lofi")
+
     def test_liked_seed_ids_sort_by_likes_and_skip_banned(self):
         prefs = {"tracks": {
             "z": {"likes": 1}, "a": {"likes": 3}, "banned": {"likes": 5},

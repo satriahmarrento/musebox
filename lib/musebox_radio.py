@@ -226,7 +226,7 @@ def rank_recommendations(rows, preferences, recent=(), previous_artist="",
                 if previous_artist and artist == previous_artist.strip().lower():
                     value -= 40.0
                 if artist not in recent_artists and affinity > -1.0:
-                    value += 12.0  # discovery: introduce an artist not heard lately
+                    value += 8.0  # discovery: introduce a connected, unheard artist
                 if affinity < -2.0:
                     value -= 35.0 * min(3.0, abs(affinity) / 2.0)
             elif float(track.get("plays", 0)) == 0:
@@ -665,6 +665,34 @@ def liked_seed_ids(preferences, banned=()):
     return [video_id for _, video_id in rows]
 
 
+def related_liked_seed_ids(preferences, primary_rows, current_artist="", banned=()):
+    """Liked tracks only from artists already in the current radio/artist.
+
+    This prevents mixing unrelated genres (e.g. a hip-hop liked track into a
+    Joji session): new seeds must be connected to the current radio context.
+    """
+    blocked = set(banned)
+    context_artists = set()
+    for row in primary_rows or []:
+        artist = (row.get("artist") or "").strip().lower()
+        if artist:
+            context_artists.add(artist)
+    if current_artist:
+        context_artists.add(current_artist.strip().lower())
+    if not context_artists:
+        return []
+    rows = []
+    for video_id, track in preferences.get("tracks", {}).items():
+        if video_id in blocked:
+            continue
+        likes = int(track.get("likes") or 0)
+        artist = (track.get("artist") or "").strip().lower()
+        if likes > 0 and artist and artist in context_artists:
+            rows.append((likes, video_id))
+    rows.sort(key=lambda item: (-item[0], item[1]))
+    return [video_id for _, video_id in rows]
+
+
 def collection_rows(kind, limit=None):
     """Tracks you liked or disliked, newest-taste first."""
     if kind == "history":
@@ -989,11 +1017,14 @@ def main():
                     candidates = fetch_queue(base_seed, limit)
                 except Exception:
                     candidates = []
-                # Blend a second radio fed by one of the user's liked tracks,
-                # so "next" is not just a chain of one ever-drifting seed.
-                liked_ids = liked_seed_ids(preferences, banned)
-                if liked_ids and random.random() < 0.65:
-                    secondary = random.choice(liked_ids[:min(len(liked_ids), 30)])
+                # Blend a second radio only from liked tracks whose artist is
+                # already part of this radio/current context. Never inject an
+                # unrelated genre from the wider liked library.
+                related_ids = related_liked_seed_ids(
+                    preferences, candidates, current_artist=last_artist, banned=banned
+                )
+                if related_ids and random.random() < 0.55:
+                    secondary = random.choice(related_ids[:min(len(related_ids), 20)])
                     if secondary != base_seed:
                         try:
                             candidates.extend(fetch_queue(secondary, max(8, limit // 2)))

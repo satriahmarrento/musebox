@@ -186,16 +186,6 @@ def pick_seed(query):
     except Exception:
         return None
 
-    # Occasionally widen the pool with artists you already respond well to.
-    # This is what makes the radio drift towards "more like what I like".
-    liked = liked_artists(data)
-    if liked and random.random() < 0.4:
-        for artist in random.sample(liked, k=min(2, len(liked))):
-            try:
-                candidates.extend(search(artist)[:8])
-            except Exception:
-                continue
-
     if not candidates:
         return None
 
