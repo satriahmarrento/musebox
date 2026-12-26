@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+# Reopen the Musebox web player in the browser (musebox must be running).
+FILE="$HOME/.config/musebox/control.json"
+[ -f "$FILE" ] || { echo "Musebox tidak sedang aktif." >&2; exit 1; }
+URL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("url",""))' "$FILE" 2>/dev/null)
+[ -n "$URL" ] || { echo "URL kontrol tidak ditemukan." >&2; exit 1; }
+if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 2 "$URL/state" >/dev/null 2>&1 || {
+        echo "Server Musebox tidak merespons. Jalankan musebox dulu." >&2
+        exit 1
+    }
+fi
+echo "🎵 $URL"
+if command -v am >/dev/null 2>&1; then
+    am start -a android.intent.action.VIEW -d "$URL" >/dev/null 2>&1 || true
+fi

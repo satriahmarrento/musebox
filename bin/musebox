@@ -1,0 +1,30 @@
+#!/usr/bin/env sh
+# Musebox — browser-first music radio.
+RADIO="$HOME/.config/musebox/lib/musebox_radio.py"
+
+case "${1:-}" in
+  -h|--help)
+    echo "musebox — browser-first music radio"
+    echo ""
+    echo "Usage:"
+    echo "  musebox <song or artist>     Start radio + open the web player"
+    echo "  musebox-control              Reopen the web player in your browser"
+    echo "  musebox-like <id> [title] [artist]"
+    echo "  musebox-dislike <id> [title] [artist]"
+    echo "  musebox-skip <id> [title] [artist]"
+    echo "  musebox-ban <id> [title] [artist]"
+    echo "  musebox-show                 Show taste profile"
+    echo "  musebox-reset                Reset taste profile"
+    exit 0
+    ;;
+  -V|--version)
+    echo "musebox 1.0.0"
+    exit 0
+    ;;
+  "")
+    echo "usage: musebox <judul lagu>" >&2
+    exit 2
+    ;;
+esac
+
+exec python3 "$RADIO" --query "$*"

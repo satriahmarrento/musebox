@@ -1,0 +1,101 @@
+# 🎵 Musebox
+
+Browser-first music radio for Termux, Linux, and macOS. Search a song or artist, get a continuous personalized station, and control it from a proper web player with artwork, progress, and native Chrome media controls.
+
+Musebox is the successor to `yt-cli`. The old terminal-centered flow is replaced by a browser player while the playlist engine, taste learning, and queue automation run locally.
+
+## ✨ Features
+
+- **Browser-first player** — open a real web player at `http://127.0.0.1:8765` with cover art, ambient artwork backdrop, native progress bar, and touch-friendly controls.
+- **Native Chrome media controls** — audio is played by the browser itself, so Chrome shows the media notification / lock-screen controls like YouTube Music: play, pause, next, previous, artwork, title, and artist.
+- **Exact-first radio** — `musebox "coldplay yellow"` plays the matching track first, then continues into a shuffled personalized station.
+- **Taste-aware shuffle** — likes, dislikes, skips, bans, and recent plays weight future recommendations.
+- **Bans are enforced** — banned tracks never enter new queues and are removed from upcoming entries if banned mid-session.
+- **Continuous queue** — the station keeps fetching fresh recommendations instead of stopping after a fixed 20-track list.
+- **One session** — starting `musebox` again cleanly stops the previous session; no double audio.
+- **Local data** — preferences and history live in `~/.config/musebox/`.
+- **Migration** — install automatically carries over your old `yt-cli` / `ytfzf` taste profile once.
+
+## 🚀 Install
+
+### Termux (Android)
+
+```bash
+git clone https://github.com/satriahmarrento/musebox.git
+cd musebox
+bash install.sh
+```
+
+### Linux / macOS
+
+```bash
+git clone https://github.com/satriahmarrento/musebox.git
+cd musebox
+bash install.sh
+```
+
+Requirements: Python 3, `mpv`, `curl`. `yt-dlp` is used as a fallback resolver.
+
+## 🎮 Usage
+
+```bash
+# Start a station and open the web player
+musebox "coldplay yellow"
+
+# Reopen the web player while musebox is running
+musebox-control
+
+# Taste feedback (ID = YouTube video ID)
+musebox-like    VIDEO_ID "Title" "Artist"
+musebox-dislike VIDEO_ID "Title" "Artist"
+musebox-skip    VIDEO_ID "Title" "Artist"
+musebox-ban     VIDEO_ID "Title" "Artist"
+
+# Inspect / reset your taste profile
+musebox-show
+musebox-reset
+```
+
+### First tap
+
+On the web player, tap **Putar di browser** on the cover once. Chrome requires a user gesture before audio can play. After that tap:
+
+- audio plays in the browser tab
+- Chrome creates the native media notification / lock-screen controls
+- the local `mpv` process is muted and stays in sync as the queue/timeline engine
+- notify/skip/like/dislike/ban controls stay in sync from the web player
+
+You can also control playback from the terminal with the `mpv` key bindings when running in a terminal: `y` like, `x` dislike, `b` ban.
+
+### Environment
+
+```bash
+MUSEBOX_NO_BROWSER=1 musebox "lofi hip hop"   # don't auto-open browser page
+MUSEBOX_PORT=8765 musebox "lofi hip hop"      # choose web player port
+```
+
+## 📁 Data
+
+```text
+~/.config/musebox/
+├── preferences.json   # artists, tracks, bans, seed history
+├── history.jsonl      # play/feedback events
+├── url_cache.json     # short-lived stream URL cache
+├── visitor.json       # YouTube visitor token
+├── current.json       # current track metadata
+└── control.json       # active web player URL
+```
+
+Existing `~/.config/ytfzf/preferences.json` and `history.jsonl` are migrated on first install if `~/.config/musebox` has no profile yet.
+
+## 🧪 Development
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## Notes
+
+- Musebox uses YouTube Music's public web endpoints directly and does not require a YouTube account or cookies.
+- The web player is bound to `127.0.0.1` only and is intended to be opened on the same device.
+- Playback still depends on YouTube Music availability and mobile-network conditions.
