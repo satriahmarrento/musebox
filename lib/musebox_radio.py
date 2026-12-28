@@ -10,6 +10,7 @@ Keys (active while playing):
 """
 
 import json
+import math
 import os
 import random
 import re
@@ -178,6 +179,13 @@ def recent_artist_counts(limit=80):
     except Exception:
         pass
     return counts
+
+
+def pending_ahead(pos, count):
+    """Queued tracks after the current one; 0 when mpv is idle or unknown."""
+    if not isinstance(pos, int) or pos < 0 or not isinstance(count, int) or count <= 0:
+        return 0
+    return max(0, count - pos - 1)
 
 
 def filter_banned(rows, banned, seen=()):
@@ -468,6 +476,7 @@ class Mpv:
                "--no-video", "--idle=yes", "--no-resume-playback",
                "--volume=75", "--cache=yes", "--cache-secs=5",
                "--demuxer-readahead-secs=10", "--network-timeout=20",
+               "--ytdl=no", "--user-agent=" + PLAYER_UA,
                "--input-ipc-server=" + IPC_PATH, "--input-terminal=yes",
                "--term-playing-msg=▶ ${media-title}"]
         if keys_conf:
@@ -747,7 +756,7 @@ def collection_rows(kind, limit=None):
 
 class RadioControl:
     """Adapter between the phone web remote and the active mpv playlist."""
-    ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "browser-audio")
+    ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio")
 
     def __init__(self, player, entries, entries_lock):
         self.player = player
@@ -805,11 +814,9 @@ class RadioControl:
 
     def queue(self):
         pos = self._pos()
-        if pos is None:
-            pos = 0
         with self.entries_lock:
             items = [dict(row) for row in self.entries]
-        upcoming = items[pos + 1:pos + 9] if 0 <= pos < len(items) else []
+        upcoming = items[pos + 1:pos + 9] if isinstance(pos, int) and 0 <= pos < len(items) else []
         return {"upcoming": upcoming}
 
     def start(self, video_id, title="", artist=""):
@@ -828,9 +835,22 @@ class RadioControl:
             return {"ok": False, "message": f"Gagal memulai radio: {exc}"}
         return {"ok": True, "id": video_id}
 
-    def action(self, name):
+    def action(self, name, value=None):
         if name not in self.ACTIONS:
             return {"ok": False, "message": "Aksi tidak dikenal"}
+        if name == "seek":
+            try:
+                target = float(value)
+            except (TypeError, ValueError):
+                return {"ok": False, "message": "Posisi tidak valid"}
+            if not math.isfinite(target):
+                return {"ok": False, "message": "Posisi tidak valid"}
+            target = max(0.0, target)
+            duration = self.player.query(self.player.sock, "duration")
+            if isinstance(duration, (int, float)) and math.isfinite(duration) and duration > 0:
+                target = min(target, float(duration))
+            self.player.command("seek", target, "absolute")
+            return {"ok": True, "position": target}
         if name == "toggle":
             self.player.command("cycle", "pause")
             return {"ok": True}
@@ -1013,8 +1033,6 @@ def main():
                      "artist": meta.get("artist", ""),
                      "duration": meta.get("duration", "")}
 
-        print("Musebox aktif. Buka web player di browser, atau tekan y/x/b/q di terminal.", flush=True)
-        player.play(first_url, label_for(first))
         entries = [first]
         ready = []
         ready_condition = threading.Condition()
@@ -1025,10 +1043,12 @@ def main():
         last_artist = first.get("artist", "")
 
         control = RadioControl(player, entries, entries_lock)
+        stream_base = None
         try:
             port = int(os.environ.get("MUSEBOX_PORT", "8765"))
             server = musebox_control.start_server(control, port=port, resolver=resolve_track)
             control_url = f"http://127.0.0.1:{server.server_port}"
+            stream_base = control_url
             write_control_url(control_url)
             print(f"🎵 Musebox: {control_url}  (player: {control_url}/player)", flush=True)
             if os.environ.get("MUSEBOX_NO_BROWSER") != "1" and shutil.which("am"):
@@ -1037,6 +1057,12 @@ def main():
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as exc:
             print(f"⚠ Web player tidak aktif: {exc}", flush=True)
+
+        print("Musebox aktif. Buka web player di browser, atau tekan y/x/b/q di terminal.", flush=True)
+        # Play through the local proxy so stale/403 URLs are refreshed the same
+        # way for mpv and the browser audio element.
+        first_target = f"{stream_base}/stream/{seed_id}" if stream_base else first_url
+        player.play(first_target, label_for(first))
 
         def player_alive():
             return player.proc.poll() is None
@@ -1118,11 +1144,18 @@ def main():
         def feeder():
             while player_alive():
                 pos = player.query(player.sock, "playlist-pos")
-                count = player.query(player.sock, "playlist-count")
-                pending = count - pos - 1 if isinstance(count, int) and isinstance(pos, int) else 0
-                if pending >= MPV_AHEAD:
-                    time.sleep(0.3)
+                if pos is None:
+                    time.sleep(0.2)
                     continue
+                idle = pos < 0
+                count = player.query(player.sock, "playlist-count")
+                if not idle:
+                    if not isinstance(count, int):
+                        time.sleep(0.2)
+                        continue
+                    if pending_ahead(pos, count) >= MPV_AHEAD:
+                        time.sleep(0.3)
+                        continue
 
                 with ready_condition:
                     if not ready:
@@ -1133,7 +1166,15 @@ def main():
                 track, url = item
                 if track["id"] in set(prefs.load().get("banned", [])):
                     continue
-                if player.append(url, label_for(track)):
+                target = f"{stream_base}/stream/{track['id']}" if stream_base else url
+                if idle:
+                    # append to an idle mpv never starts playback; replace the
+                    # finished playlist and reset entries so pos 0 stays aligned.
+                    with entries_lock:
+                        if player.play(target, label_for(track)):
+                            entries.clear()
+                            entries.append(track)
+                elif player.append(target, label_for(track)):
                     with entries_lock:
                         entries.append(track)
 
@@ -1157,7 +1198,7 @@ def main():
                 # If a song is banned during playback, remove it from mpv's
                 # already-appended upcoming queue as well as future batches.
                 banned = set(prefs.load().get("banned", []))
-                if isinstance(pos, int):
+                if isinstance(pos, int) and pos >= 0:
                     with entries_lock:
                         remove = [i for i in range(len(entries) - 1, pos, -1)
                                   if entries[i].get("id") in banned]

@@ -18,7 +18,7 @@ def app_page():
         return handle.read()
 
 
-ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "browser-audio"}
+ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio"}
 ART_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ART_CACHE = {}
 ART_LOCK = threading.Lock()
@@ -189,7 +189,11 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                                    "application/json; charset=utf-8")
                         return
                     try:
-                        result = controller.action(name)
+                        if name == "seek":
+                            position = (params.get("position") or [""])[0]
+                            result = controller.action(name, value=position)
+                        else:
+                            result = controller.action(name)
                     except Exception as exc:
                         result = {"ok": False, "message": str(exc)}
                     self._send(200, json.dumps(result or {"ok": True}),

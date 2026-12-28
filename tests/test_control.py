@@ -48,8 +48,8 @@ class ControlServerTests(unittest.TestCase):
                 return {"title": "Song", "artist": "Artist", "paused": False,
                         "position": 1, "duration": 10}
 
-            def action(self, name):
-                self.calls.append(name)
+            def action(self, name, value=None):
+                self.calls.append(name if value is None else f"{name}:{value}")
                 return {"ok": True, "message": name}
 
             def home(self):
@@ -83,7 +83,8 @@ class ControlServerTests(unittest.TestCase):
             page = urllib.request.urlopen(base + "/player").read().decode()
             for marker in ("toggle", "prev", "next", "like", "dislike", "ban",
                            "mediaSession", "setActionHandler", "MediaMetadata",
-                           "/art/", "/stream/", "id=\"audio\""):
+                           "/art/", "/stream/", "id=\"audio\"",
+                           "id=\"p-seek\"", "type=\"range\"", "/action/seek?position="):
                 self.assertIn(marker, page)
 
             home_data = json.loads(urllib.request.urlopen(base + "/home-data").read())
@@ -103,7 +104,9 @@ class ControlServerTests(unittest.TestCase):
 
             result = json.loads(urllib.request.urlopen(base + "/action/next").read())
             self.assertEqual(result["ok"], True)
-            self.assertEqual(controller.calls, ["start:abc123", "next"])
+            result = json.loads(urllib.request.urlopen(base + "/action/seek?position=42.5").read())
+            self.assertEqual(result["ok"], True)
+            self.assertEqual(controller.calls, ["start:abc123", "next", "seek:42.5"])
 
             with mock.patch.object(musebox_control, "fetch_art", return_value=b"\xff\xd8jpeg"):
                 with urllib.request.urlopen(base + "/art/abc123.jpg") as art:
@@ -158,6 +161,29 @@ class RadioControlTests(unittest.TestCase):
     def test_queue_returns_upcoming_tracks(self):
         self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
         self.assertEqual(self.control.queue()["upcoming"][0]["id"], "next1")
+
+    def test_queue_is_empty_while_mpv_is_idle(self):
+        self.player.props["playlist-pos"] = -1
+        self.assertEqual(self.control.queue()["upcoming"], [])
+
+    def test_pending_ahead_handles_idle_and_unknown_values(self):
+        self.assertEqual(musebox_radio.pending_ahead(-1, 4), 0)
+        self.assertEqual(musebox_radio.pending_ahead(None, 4), 0)
+        self.assertEqual(musebox_radio.pending_ahead(0, 4), 3)
+        self.assertEqual(musebox_radio.pending_ahead(3, 4), 0)
+
+    def test_seek_action_clamps_to_track_duration(self):
+        self.assertEqual(self.control.action("seek", 42.5),
+                         {"ok": True, "position": 42.5})
+        self.assertEqual(self.player.commands[-1], ("seek", 42.5, "absolute"))
+        self.assertEqual(self.control.action("seek", 999),
+                         {"ok": True, "position": 180.0})
+        self.assertEqual(self.player.commands[-1], ("seek", 180.0, "absolute"))
+        self.assertEqual(self.control.action("seek", -5),
+                         {"ok": True, "position": 0.0})
+        self.assertEqual(self.player.commands[-1], ("seek", 0.0, "absolute"))
+        self.assertFalse(self.control.action("seek", "nope")["ok"])
+        self.assertFalse(self.control.action("seek", "nan")["ok"])
 
     def test_like_and_ban_feedback(self):
         with mock.patch.object(musebox_radio.prefs, "log_event") as log_event:
