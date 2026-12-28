@@ -126,11 +126,23 @@ class ControlServerTests(unittest.TestCase):
 
             for headers in ({"Origin": "http://evil.example"},
                             {"Sec-Fetch-Site": "cross-site"}):
-                request = urllib.request.Request(base + "/state", headers=headers)
+                request = urllib.request.Request(base + "/action/like",
+                                                 headers=headers)
                 with self.assertRaises(urllib.error.HTTPError) as caught:
                     urllib.request.urlopen(request)
                 self.assertEqual(caught.exception.code, 403)
                 caught.exception.close()
+            request = urllib.request.Request(base + "/states")
+            request.add_header("Host", "evil.example")
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request)
+            self.assertEqual(caught.exception.code, 403)
+            caught.exception.close()
+            # Top-level page loads with a loopback Host (with or without port)
+            # must never be blocked.
+            request = urllib.request.Request(base + "/", headers={"Host": "localhost"})
+            with urllib.request.urlopen(request) as page:
+                self.assertEqual(page.status, 200)
         finally:
             server.shutdown()
             server.server_close()

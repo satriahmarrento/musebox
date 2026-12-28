@@ -74,17 +74,27 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
             except OSError:
                 pass
 
-        def _request_allowed(self):
+        def _request_allowed(self, mutating=False):
             host = (self.headers.get("Host") or "").strip().lower()
-            port = self.server.server_port
-            hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
-            if not host or host not in hosts:
-                return False
-            origin = (self.headers.get("Origin") or "").strip().lower().rstrip("/")
-            if origin and origin not in {f"http://{h}" for h in hosts}:
-                return False
+            if host:
+                if host.startswith("["):
+                    name = host.split("]", 1)[0] + "]"
+                elif host.count(":") == 1:
+                    name = host.rsplit(":", 1)[0]
+                else:
+                    name = host
+                if name not in ("127.0.0.1", "localhost", "[::1]"):
+                    return False
+            if not mutating:
+                return True
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin:
+                parsed = urllib.parse.urlsplit(origin)
+                if parsed.scheme not in ("http", "https") or \
+                        (parsed.hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+                    return False
             site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-            if site and site not in ("same-origin", "none"):
+            if site and site not in ("same-origin", "same-site", "none"):
                 return False
             return True
 
@@ -306,12 +316,13 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                     pass
 
         def do_GET(self):
-            if not self._request_allowed():
-                self._send(403, "forbidden", "text/plain; charset=utf-8")
-                return
             split = urllib.parse.urlsplit(self.path)
             path = split.path
             params = urllib.parse.parse_qs(split.query)
+            mutating = path.startswith("/action/") or path == "/start"
+            if not self._request_allowed(mutating):
+                self._send(403, "forbidden", "text/plain; charset=utf-8")
+                return
             try:
                 if path in ("/", "/home", "/player"):
                     self._send(200, app_page(), "text/html; charset=utf-8")
