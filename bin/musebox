@@ -13,6 +13,10 @@ case "${1:-}" in
     echo "  musebox-dislike <id> [title] [artist]"
     echo "  musebox-skip <id> [title] [artist]"
     echo "  musebox-ban <id> [title] [artist]"
+    echo "  musebox-unlike <id>          Remove a like"
+    echo "  musebox-undislike <id>       Remove a dislike"
+    echo "  musebox-unban <id>           Remove a ban"
+    echo "  musebox-unskip <id>          Remove a skip"
     echo "  musebox-show                 Show taste profile"
     echo "  musebox-reset                Reset taste profile"
     exit 0

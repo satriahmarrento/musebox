@@ -77,14 +77,15 @@ body.is-paused .dot { background: var(--muted); box-shadow: 0 0 0 4px oklch(76% 
 .mood-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .mood-chip { border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: .8rem; font-weight: 600; padding: 8px 14px; border-radius: 999px; cursor: pointer; }
 .mood-chip:hover { background: var(--surface); color: var(--text); }
-.mood-chip:focus-visible, .quick-card:focus-visible, .track-card:focus-visible, .row:focus-visible, .link-btn:focus-visible, .back:focus-visible, .chip-artist:focus-visible, .mini-dock button:focus-visible, .mini-dock a:focus-visible, .bottom-nav button:focus-visible, .control:focus-visible, .chip:focus-visible, #p-stop:focus-visible, .gate:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 22px 0 8px; }
+.mood-chip:focus-visible, .quick-card:focus-visible, .track-card:focus-visible, .row:focus-visible, .row-remove:focus-visible, .link-btn:focus-visible, .back:focus-visible, .chip-artist:focus-visible, .mini-dock button:focus-visible, .mini-dock a:focus-visible, .bottom-nav button:focus-visible, .control:focus-visible, .chip:focus-visible, #p-stop:focus-visible, .gate:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 22px 0 8px; }
 .quick-card { display: flex; align-items: center; gap: 13px; min-height: 82px; border: 0; border-radius: 16px; padding: 13px 14px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: background-color .18s ease; }
 .quick-card:hover { background: var(--surface-hi); }
 .quick-cover { width: 52px; height: 52px; border-radius: 12px; display: grid; place-items: center; flex: 0 0 auto; color: white; }
 .quick-cover.history { background: linear-gradient(135deg, oklch(55% 0.14 250), oklch(34% 0.12 280)); }
 .quick-cover.liked { background: linear-gradient(135deg, oklch(70% 0.18 340), oklch(48% 0.18 300)); }
 .quick-cover.disliked { background: linear-gradient(135deg, oklch(52% 0.14 25), oklch(29% 0.08 25)); }
+.quick-cover.banned { background: linear-gradient(135deg, oklch(43% 0.1 25), oklch(22% 0.035 265)); }
 .quick-card strong { display: block; font-size: .92rem; }
 .quick-card small { display: block; margin-top: 3px; color: var(--muted); font-size: .76rem; }
 .section { margin: 26px 0; }
@@ -109,6 +110,11 @@ body.is-paused .dot { background: var(--muted); box-shadow: 0 0 0 4px oklch(76% 
 .row-title { display: block; font-size: .87rem; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-artist { display: block; color: var(--muted); font-size: .75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .row-meta { color: var(--faint); font-size: .72rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.row-wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px; }
+.row-wrap .row { min-width: 0; }
+.row-remove { width: 38px; height: 38px; border: 0; border-radius: 50%; background: transparent; color: var(--faint); display: grid; place-items: center; cursor: pointer; flex: 0 0 auto; }
+.row-remove:hover { color: var(--danger); background: oklch(24% 0.04 22); }
+.row-remove .icon { width: 18px; height: 18px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip-artist { border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: .8rem; font-weight: 600; padding: 9px 14px; border-radius: 999px; cursor: pointer; }
 .chip-artist:hover { background: var(--surface); color: var(--text); }
@@ -186,6 +192,9 @@ body.player-open .app { padding-top: max(18px, env(safe-area-inset-top)); paddin
 #p-like:hover { color: oklch(84% 0.15 12); border-color: oklch(46% 0.1 12); }
 #p-dislike:hover { color: oklch(82% 0.13 240); border-color: oklch(46% 0.09 240); }
 #p-ban:hover { color: var(--danger); border-color: oklch(44% 0.11 22); }
+#p-like.active { color: oklch(86% 0.16 12); border-color: oklch(62% 0.16 12); background: oklch(26% 0.05 12); }
+#p-dislike.active { color: oklch(84% 0.14 240); border-color: oklch(58% 0.13 240); background: oklch(24% 0.05 250); }
+#p-ban.active { color: var(--danger); border-color: oklch(58% 0.14 22); background: oklch(24% 0.04 22); }
 .player-inner .section { margin: 2px 0; }
 .player-inner .section h2 { font-size: 1rem; }
 .footer { display: flex; justify-content: center; }
@@ -233,6 +242,7 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
     <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/></symbol>
   </defs>
 </svg>
 
@@ -304,6 +314,10 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
       <div class="rows" id="lib-disliked-rows"></div>
     </section>
     <section class="section">
+      <div class="section-head"><h2>Banned Songs</h2><button class="link-btn js-open" data-kind="banned" type="button">Lihat semua</button></div>
+      <div class="rows" id="lib-banned-rows"></div>
+    </section>
+    <section class="section">
       <div class="section-head"><h2>Artist favorit</h2></div>
       <div class="chips" id="lib-artists"></div>
     </section>
@@ -345,9 +359,9 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
         <button class="control" id="p-next" type="button" aria-label="Berikutnya"><svg class="icon icon-big"><use href="#i-next"/></svg></button>
       </section>
       <section class="feedback" aria-label="Umpan balik">
-        <button class="chip" id="p-like" type="button"><svg class="icon"><use href="#i-heart"/></svg><span>Like</span></button>
-        <button class="chip" id="p-dislike" type="button"><svg class="icon"><use href="#i-thumb"/></svg><span>Dislike</span></button>
-        <button class="chip" id="p-ban" type="button"><svg class="icon"><use href="#i-ban"/></svg><span>Ban</span></button>
+        <button class="chip" id="p-like" type="button" aria-pressed="false"><svg class="icon"><use href="#i-heart"/></svg><span>Like</span></button>
+        <button class="chip" id="p-dislike" type="button" aria-pressed="false"><svg class="icon"><use href="#i-thumb"/></svg><span>Dislike</span></button>
+        <button class="chip" id="p-ban" type="button" aria-pressed="false"><svg class="icon"><use href="#i-ban"/></svg><span>Ban</span></button>
       </section>
       <section class="section queue-section" aria-label="Berikutnya">
         <div class="section-head"><h2>Berikutnya</h2></div>
@@ -399,6 +413,11 @@ function fmt(sec) { sec = Math.max(0, Math.floor(Number(sec) || 0)); return Math
 function artwork(id) { return "/art/" + encodeURIComponent(id) + ".jpg"; }
 function setIcon(el, symbol) { const use = el.querySelector("use"); if (use) use.setAttribute("href", "#" + symbol); }
 function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+function setPressed(el, pressed) {
+  const value = pressed ? "true" : "false";
+  if (el.getAttribute("aria-pressed") !== value) el.setAttribute("aria-pressed", value);
+  el.classList.toggle("active", Boolean(pressed));
+}
 function watchImage(img) {
   img.addEventListener("error", () => { img.style.visibility = "hidden"; });
   img.addEventListener("load", () => { img.style.visibility = "visible"; });
@@ -458,7 +477,7 @@ function go(hash) {
 }
 
 /* ---------- rendering ---------- */
-function makeRow(row, metaText) {
+function makeRow(row, metaText, opts) {
   const btn = document.createElement("button");
   btn.type = "button"; btn.className = "row";
   const img = document.createElement("img");
@@ -471,7 +490,17 @@ function makeRow(row, metaText) {
   const meta = document.createElement("span"); meta.className = "row-meta"; meta.textContent = metaText || "";
   btn.append(img, mid, meta);
   btn.addEventListener("click", () => startStation(row));
-  return btn;
+  if (!opts || !opts.remove) return btn;
+  const wrap = document.createElement("div"); wrap.className = "row-wrap";
+  const del = document.createElement("button");
+  del.type = "button"; del.className = "row-remove";
+  del.setAttribute("aria-label", "Hapus " + (row.title || row.id) + " dari daftar");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "icon");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "#i-trash"); svg.append(use);
+  del.append(svg);
+  del.addEventListener("click", () => opts.remove(row));
+  wrap.append(btn, del);
+  return wrap;
 }
 function makeCard(row) {
   const btn = document.createElement("button"); btn.type = "button"; btn.className = "track-card";
@@ -488,22 +517,26 @@ function makeCard(row) {
   btn.addEventListener("click", () => startStation(row));
   return btn;
 }
-function fillRows(container, rows, emptyText, metaFn) {
+function fillRows(container, rows, emptyText, metaFn, optsFn) {
   container.replaceChildren();
   if (!rows || !rows.length) {
     const empty = document.createElement("div"); empty.className = "empty"; empty.textContent = emptyText;
     container.append(empty); return;
   }
   const frag = document.createDocumentFragment();
-  rows.forEach((row) => frag.append(makeRow(row, metaFn ? metaFn(row) : "")));
+  rows.forEach((row) => frag.append(makeRow(row, metaFn ? metaFn(row) : "", optsFn ? optsFn(row) : null)));
   container.append(frag);
+}
+function removeOption(action) {
+  return () => ({ remove: (row) => act(action, row.id) });
 }
 function makeQuickCards(container, data) {
   container.replaceChildren();
   const items = [
     { kind: "history", cls: "history", icon: "i-clock", label: "History", count: (data.stats.history || 0) + " lagu" },
     { kind: "liked", cls: "liked", icon: "i-heart", label: "Liked Songs", count: (data.stats.liked || 0) + " lagu" },
-    { kind: "disliked", cls: "disliked", icon: "i-thumb", label: "Disliked Songs", count: (data.stats.disliked || 0) + " lagu" }
+    { kind: "disliked", cls: "disliked", icon: "i-thumb", label: "Disliked Songs", count: (data.stats.disliked || 0) + " lagu" },
+    { kind: "banned", cls: "banned", icon: "i-ban", label: "Banned Songs", count: (data.stats.banned || 0) + " lagu" }
   ];
   items.forEach((item) => {
     const btn = document.createElement("button"); btn.type = "button"; btn.className = "quick-card";
@@ -540,10 +573,11 @@ function renderHome(data) {
   const recentBox = $("recent-cards"); recentBox.replaceChildren();
   if (recent.length) recent.slice(0, 6).forEach((row) => recentBox.append(makeCard(row)));
   else { const e = document.createElement("div"); e.className = "empty"; e.textContent = "Belum ada lagu yang diputar. Cari lagu di atas untuk mulai."; recentBox.append(e); }
-  fillRows($("home-liked-rows"), (data.liked || []).slice(0, 5), "Belum ada lagu yang di-like. Tekan hati di player untuk menyimpan lagu.", (r) => r.count + " like");
-  fillRows($("lib-liked-rows"), (data.liked || []).slice(0, 5), "Belum ada lagu yang di-like.", (r) => r.count + " like");
-  fillRows($("home-disliked-rows"), (data.disliked || []).slice(0, 5), "Belum ada lagu yang di-dislike.", (r) => r.count + " dislike");
-  fillRows($("lib-disliked-rows"), (data.disliked || []).slice(0, 5), "Belum ada lagu yang di-dislike.", (r) => r.count + " dislike");
+  fillRows($("home-liked-rows"), (data.liked || []).slice(0, 5), "Belum ada lagu yang di-like. Tekan hati di player untuk menyimpan lagu.", (r) => r.count + " like", removeOption("unlike"));
+  fillRows($("lib-liked-rows"), (data.liked || []).slice(0, 5), "Belum ada lagu yang di-like.", (r) => r.count + " like", removeOption("unlike"));
+  fillRows($("home-disliked-rows"), (data.disliked || []).slice(0, 5), "Belum ada lagu yang di-dislike.", (r) => r.count + " dislike", removeOption("undislike"));
+  fillRows($("lib-disliked-rows"), (data.disliked || []).slice(0, 5), "Belum ada lagu yang di-dislike.", (r) => r.count + " dislike", removeOption("undislike"));
+  fillRows($("lib-banned-rows"), (data.banned_songs || []).slice(0, 5), "Belum ada lagu yang di-ban.", null, removeOption("unban"));
   renderArtists($("home-artists"), data.artists);
   renderArtists($("lib-artists"), data.artists);
 }
@@ -555,13 +589,15 @@ function renderCollection(kind) {
     return;
   }
   const cfg = {
-    liked: { title: "Liked Songs", rows: S.data.liked, meta: (r) => r.count + " like", empty: "Belum ada lagu yang di-like." },
-    disliked: { title: "Disliked Songs", rows: S.data.disliked, meta: (r) => r.count + " dislike", empty: "Belum ada lagu yang di-dislike." },
+    liked: { title: "Liked Songs", rows: S.data.liked, meta: (r) => r.count + " like", empty: "Belum ada lagu yang di-like.", remove: "unlike" },
+    disliked: { title: "Disliked Songs", rows: S.data.disliked, meta: (r) => r.count + " dislike", empty: "Belum ada lagu yang di-dislike.", remove: "undislike" },
+    banned: { title: "Banned Songs", rows: S.data.banned_songs, meta: null, empty: "Belum ada lagu yang di-ban.", remove: "unban" },
     history: { title: "History", rows: S.data.history, meta: null, empty: "Belum ada riwayat lagu." }
-  }[kind] || { title: "Playlist", rows: [], meta: null, empty: "Playlist tidak ditemukan." };
+  }[kind] || { title: "Playlist", rows: null, meta: null, empty: "Playlist tidak ditemukan." };
   $("list-title").textContent = cfg.title;
   $("list-sub").textContent = (cfg.rows || []).length + " lagu";
-  fillRows($("list-rows"), cfg.rows || [], cfg.empty, cfg.meta);
+  fillRows($("list-rows"), cfg.rows || [], cfg.empty, cfg.meta,
+            cfg.remove ? removeOption(cfg.remove) : null);
 }
 
 /* ---------- search ---------- */
@@ -856,6 +892,9 @@ async function refreshState() {
 
   setText($("p-title"), s.title || "Tidak ada lagu");
   setText($("p-artist"), s.artist || "");
+  setPressed($("p-like"), Number(s.likes) > 0);
+  setPressed($("p-dislike"), Number(s.dislikes) > 0);
+  setPressed($("p-ban"), Boolean(s.banned));
   $("p-toggle").setAttribute("aria-label", paused ? "Putar" : "Jeda");
   setIcon($("p-toggle"), paused ? "i-play" : "i-pause");
   updateArtwork(s.id || "");
@@ -898,9 +937,13 @@ async function refreshState() {
     if (duration > 0 && position >= 0 && position <= duration) { try { ms.setPositionState({ duration, position, playbackRate: 1 }); } catch (e) {} }
   }
 }
-async function act(name) {
+async function act(name, value) {
+  let path = "/action/" + encodeURIComponent(name);
+  if (value !== undefined && value !== null && value !== "") {
+    path += "?id=" + encodeURIComponent(value);
+  }
   try {
-    const j = await api("/action/" + encodeURIComponent(name));
+    const j = await api(path);
     if (j && j.message) toast(j.message);
     if (name === "stop" && j && j.ok !== false) {
       S.stoppedPid = (S.state && S.state.pid) || S.serverPid || null;
@@ -925,7 +968,7 @@ async function act(name) {
       document.body.classList.add("is-paused");
       return;
     }
-    if (["like", "dislike", "ban", "skip"].includes(name)) loadHome();
+    if (["like", "dislike", "ban", "skip", "unlike", "undislike", "unskip", "unban"].includes(name)) loadHome();
     await refreshState();
   } catch (e) { toast("Koneksi terputus"); }
 }
@@ -1034,9 +1077,9 @@ seek.addEventListener("keydown", (e) => {
   e.preventDefault();
   seekToSeconds(target);
 });
-$("p-like").addEventListener("click", () => act("like"));
-$("p-dislike").addEventListener("click", () => act("dislike"));
-$("p-ban").addEventListener("click", () => act("ban"));
+$("p-like").addEventListener("click", () => act(S.state && S.state.likes > 0 ? "unlike" : "like"));
+$("p-dislike").addEventListener("click", () => act(S.state && S.state.dislikes > 0 ? "undislike" : "dislike"));
+$("p-ban").addEventListener("click", () => act(S.state && S.state.banned ? "unban" : "ban"));
 $("p-stop").addEventListener("click", () => {
   const btn = $("p-stop");
   if (!btn.classList.contains("armed")) {

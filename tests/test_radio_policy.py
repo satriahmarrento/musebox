@@ -36,8 +36,11 @@ class RadioPolicyTests(unittest.TestCase):
         with mock.patch.object(musebox_radio.prefs, "load", return_value=data):
             liked = musebox_radio.collection_rows("liked")
             disliked = musebox_radio.collection_rows("disliked")
+            banned = musebox_radio.collection_rows("banned")
         self.assertEqual([row["id"] for row in liked], ["dddddd4"])
         self.assertEqual([row["id"] for row in disliked], ["bbbbbb2"])
+        self.assertEqual([row["id"] for row in banned], ["aaaaaa1"])
+        self.assertEqual(banned[0]["title"], "Loved")
 
     def test_mood_routing_does_not_capture_artist_names(self):
         self.assertTrue(musebox_radio.MOOD_RE.match("lofi hip hop"))

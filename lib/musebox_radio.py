@@ -791,9 +791,21 @@ def related_liked_seed_ids(preferences, primary_rows, current_artist="", banned=
 
 
 def collection_rows(kind, limit=None, data=None):
-    """Tracks you liked or disliked, newest-taste first."""
+    """Tracks you liked, disliked, or banned, newest-taste first."""
     data = data if data is not None else prefs.load()
     banned = set(data.get("banned", []))
+    if kind == "banned":
+        rows, seen = [], set()
+        tracks = data.get("tracks", {})
+        for video_id in data.get("banned", []):
+            if video_id in seen:
+                continue
+            seen.add(video_id)
+            info = tracks.get(video_id, {})
+            rows.append({"id": video_id, "title": info.get("title", ""),
+                         "artist": info.get("artist", "")})
+        rows.sort(key=lambda row: (row["title"].lower(), row["id"]))
+        return rows[:limit] if limit else rows
     if kind == "history":
         return [row for row in recent_tracks(limit or 200)
                 if row.get("id") not in banned]
@@ -810,7 +822,9 @@ def collection_rows(kind, limit=None, data=None):
 
 class RadioControl:
     """Adapter between the phone web remote and the active mpv playlist."""
-    ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio", "mpv-audio")
+    ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip",
+               "ban", "unlike", "undislike", "unskip", "unban", "stop", "seek",
+               "browser-audio", "mpv-audio")
 
     def __init__(self, player, entries, entries_lock):
         self.player = player
@@ -832,14 +846,21 @@ class RadioControl:
 
     def state(self):
         track = self.current() or {}
+        track_id = track.get("id", "")
+        data = prefs.load()
+        meta = data.get("tracks", {}).get(track_id, {}) if track_id else {}
         return {
             "pid": os.getpid(),
-            "id": track.get("id", ""),
-            "title": track.get("title", "") or track.get("id", ""),
+            "id": track_id,
+            "title": track.get("title", "") or track_id,
             "artist": track.get("artist", ""),
             "position": self.player.query(self.player.sock, "time-pos") or 0.0,
             "duration": self.player.query(self.player.sock, "duration") or 0.0,
             "paused": bool(self.player.query(self.player.sock, "pause")),
+            "likes": int(meta.get("likes") or 0),
+            "dislikes": int(meta.get("dislikes") or 0),
+            "skips": int(meta.get("skips") or 0),
+            "banned": bool(track_id and track_id in set(data.get("banned", []))),
         }
 
     def home(self):
@@ -848,16 +869,18 @@ class RadioControl:
                          if float(score) > 0), key=lambda item: item[1], reverse=True)[:8]
         liked = collection_rows("liked", data=data)
         disliked = collection_rows("disliked", data=data)
+        banned_songs = collection_rows("banned", data=data)
         history = collection_rows("history", limit=200, data=data)
         return {
             "recent": history[:8],
             "history": history,
             "liked": liked,
             "disliked": disliked,
+            "banned_songs": banned_songs,
             "artists": [{"name": name, "score": score} for name, score in ranked],
             "stats": {
                 "tracks": len(data.get("tracks", {})),
-                "banned": len(data.get("banned", [])),
+                "banned": len(banned_songs),
                 "liked": len(liked),
                 "disliked": len(disliked),
                 "history": len(history),
@@ -936,19 +959,39 @@ class RadioControl:
         if name == "stop":
             self.player.command("quit")
             return {"ok": True, "message": "musebox dihentikan"}
-        track = self.current()
-        if not track:
-            return {"ok": False, "message": "Tidak ada lagu yang diputar"}
-        prefs.log_event(name, track.get("id", ""), track.get("title", ""),
-                        track.get("artist", ""))
-        if name == "ban":
-            self.player.command("playlist-next", "force")
-            return {"ok": True, "message": "Diban — lanjut lagu berikutnya"}
-        return {"ok": True, "message": {
-            "like": "Disukai ❤",
-            "dislike": "Tidak suka 👎",
-            "skip": "Dilewati ⏭",
-        }.get(name, name)}
+        track = self.current() or {}
+        current_id = track.get("id", "")
+        if name in ("like", "dislike", "skip", "ban",
+                    "unlike", "undislike", "unskip", "unban"):
+            track_id = (value or "").strip() or current_id
+            if not track_id:
+                return {"ok": False, "message": "Tidak ada lagu yang diputar"}
+            data = prefs.load()
+            meta = data.get("tracks", {}).get(track_id, {})
+            title = meta.get("title") or (track.get("title", "") if track_id == current_id else "")
+            artist = meta.get("artist") or (track.get("artist", "") if track_id == current_id else "")
+            if name in ("unlike", "undislike", "unskip", "unban"):
+                if not prefs.remove_event(name, track_id):
+                    return {"ok": False, "message": "Tidak ada data untuk dihapus"}
+                return {"ok": True, "message": {
+                    "unlike": "Like dihapus",
+                    "undislike": "Dislike dihapus",
+                    "unskip": "Skip dihapus",
+                    "unban": "Ban dicabut",
+                }[name]}
+            if name == "ban" and track_id in set(data.get("banned", [])):
+                return {"ok": True, "message": "Sudah ada di daftar ban"}
+            prefs.log_event(name, track_id, title, artist)
+            if name == "ban":
+                if not current_id or track_id == current_id:
+                    self.player.command("playlist-next", "force")
+                return {"ok": True, "message": "Diban — lanjut lagu berikutnya"}
+            return {"ok": True, "message": {
+                "like": "Disukai ❤",
+                "dislike": "Tidak suka 👎",
+                "skip": "Dilewati ⏭",
+            }.get(name, name)}
+        return {"ok": False, "message": "Aksi tidak dikenal"}
 
 
 def write_control_url(url):

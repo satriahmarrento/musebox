@@ -40,10 +40,13 @@ chmod +x "$CONFIG_BASE/musebox/lib/musebox_preferences.py" \
 
 cp bin/musebox bin/musebox-control \
    bin/musebox-like bin/musebox-dislike bin/musebox-skip bin/musebox-ban \
+   bin/musebox-unlike bin/musebox-undislike bin/musebox-unskip bin/musebox-unban \
    bin/musebox-show bin/musebox-reset "$BIN_DIR/"
 chmod +x "$BIN_DIR/musebox" "$BIN_DIR/musebox-control" \
          "$BIN_DIR/musebox-like" "$BIN_DIR/musebox-dislike" "$BIN_DIR/musebox-skip" \
-         "$BIN_DIR/musebox-ban" "$BIN_DIR/musebox-show" "$BIN_DIR/musebox-reset"
+         "$BIN_DIR/musebox-ban" "$BIN_DIR/musebox-unlike" "$BIN_DIR/musebox-undislike" \
+         "$BIN_DIR/musebox-unskip" "$BIN_DIR/musebox-unban" \
+         "$BIN_DIR/musebox-show" "$BIN_DIR/musebox-reset"
 
 # 3. Carry over taste/history from yt-cli once.
 if [ ! -f "$CONFIG_BASE/musebox/preferences.json" ] && [ -f "$CONFIG_BASE/ytfzf/preferences.json" ]; then

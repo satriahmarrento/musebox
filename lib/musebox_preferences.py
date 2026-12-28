@@ -39,6 +39,8 @@ EMPTY = {"artists": {}, "tracks": {}, "banned": [], "seed_uses": {}}
 
 # How strongly each action moves an artist's score.
 WEIGHTS = {"like": 2.0, "dislike": -1.2, "skip": -0.6, "ban": -3.0, "play": 0.15}
+UNDO_FIELDS = {"unlike": ("likes", "like"), "undislike": ("dislikes", "dislike"),
+               "unskip": ("skips", "skip")}
 
 # Compilations and clip-farms dominate YouTube search; they are bad seeds.
 JUNK_RE = re.compile(
@@ -358,6 +360,7 @@ def log_event(kind, video_id, title="", artist=""):
         if artist:
             track["artist"] = artist
 
+        banned_now = False
         if kind == "play":
             track["plays"] = track.get("plays", 0) + 1
             track["last_play"] = now
@@ -369,9 +372,10 @@ def log_event(kind, video_id, title="", artist=""):
         elif kind == "ban":
             if video_id not in data["banned"]:
                 data["banned"].append(video_id)
+                banned_now = True
 
         artist_key = (artist or track.get("artist") or "").strip().lower()
-        if artist_key:
+        if artist_key and not (kind == "ban" and not banned_now):
             delta = WEIGHTS.get(kind, 0)
             data["artists"][artist_key] = round(data["artists"].get(artist_key, 0) + delta, 3)
 
@@ -392,6 +396,58 @@ def log_event(kind, video_id, title="", artist=""):
     name = track.get("title") or video_id
     who = track.get("artist") or ""
     print(f"{label}: {name}{(' — ' + who) if who else ''}", flush=True)
+
+
+def remove_event(kind, video_id):
+    """Undo a like/dislike/skip/ban (delete it from the taste profile)."""
+    kind = (kind or "").lower()
+    video_id = (video_id or "").strip()
+    if not video_id or kind not in ("unlike", "undislike", "unskip", "unban"):
+        return False
+    now = time.time()
+    with _profile_lock():
+        data = load()
+        track = data["tracks"].get(video_id)
+        changed = False
+        delta = 0.0
+        if kind == "unban":
+            if video_id in data["banned"]:
+                data["banned"] = [vid for vid in data["banned"] if vid != video_id]
+                changed = True
+                delta = -WEIGHTS["ban"]
+        else:
+            field, base = UNDO_FIELDS[kind]
+            if track and int(track.get(field) or 0) > 0:
+                count = int(track.get(field) or 0) - 1
+                if count:
+                    track[field] = count
+                else:
+                    track.pop(field, None)
+                changed = True
+                delta = -WEIGHTS[base]
+        if not changed:
+            return False
+        track = track or {}
+        artist_key = (track.get("artist") or "").strip().lower()
+        if artist_key and delta:
+            data["artists"][artist_key] = round(
+                data["artists"].get(artist_key, 0) + delta, 3)
+        save(data)
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(os.path.join(CONFIG_DIR, "history.jsonl"), "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"ts": int(now), "kind": kind, "id": video_id,
+                                         "title": track.get("title", ""),
+                                         "artist": track.get("artist", "")},
+                                        ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+    label = {"unlike": "♡ UNLIKE", "undislike": "↩ UNDISLIKE",
+             "unskip": "↩ UNSKIP", "unban": "✓ UNBAN"}[kind]
+    name = track.get("title") or video_id
+    who = track.get("artist") or ""
+    print(f"{label}: {name}{(' — ' + who) if who else ''}", flush=True)
+    return True
 
 
 def main(argv):
@@ -435,6 +491,18 @@ def main(argv):
         else:
             log_event(kind, argv[3], argv[4] if len(argv) > 4 else "",
                       argv[5] if len(argv) > 5 else "")
+        return 0
+
+    if command in ("remove", "undo"):
+        if len(argv) < 4:
+            print("usage: musebox_preferences.py remove <unlike|undislike|unskip|unban> <video-id>",
+                  file=sys.stderr)
+            return 2
+        kind = argv[2]
+        video_id = argv[3]
+        if video_id == "--current":
+            video_id = _current_meta().get("id", "")
+        remove_event(kind, video_id)
         return 0
 
     if command == "show":

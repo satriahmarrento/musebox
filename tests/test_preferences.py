@@ -76,6 +76,47 @@ class PreferenceStorageTests(unittest.TestCase):
         self.assertEqual(data["banned"], [])
         self.assertEqual(data["seed_uses"], {})
 
+    def test_remove_event_undoes_like_and_ban(self):
+        with redirect_stdout(io.StringIO()):
+            prefs.log_event("like", "vid0001", "Title", "Artist")
+            prefs.log_event("like", "vid0001", "Title", "Artist")
+            prefs.log_event("ban", "vid0002", "Banned", "Other")
+        self.assertEqual(prefs.load()["tracks"]["vid0001"]["likes"], 2)
+        self.assertEqual(prefs.load()["artists"]["artist"], 4.0)
+
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(prefs.remove_event("unlike", "vid0001"))
+        data = prefs.load()
+        self.assertEqual(data["tracks"]["vid0001"]["likes"], 1)
+        self.assertEqual(data["artists"]["artist"], 2.0)
+
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(prefs.remove_event("unlike", "vid0001"))
+            self.assertFalse(prefs.remove_event("unlike", "vid0001"))
+        data = prefs.load()
+        self.assertNotIn("likes", data["tracks"]["vid0001"])
+        self.assertEqual(data["artists"]["artist"], 0.0)
+
+        with redirect_stdout(io.StringIO()):
+            # second ban does not double-apply the artist penalty
+            prefs.log_event("ban", "vid0002", "Banned", "Other")
+            self.assertEqual(data["artists"]["other"], -3.0)
+            self.assertTrue(prefs.remove_event("unban", "vid0002"))
+            self.assertFalse(prefs.remove_event("unban", "vid0002"))
+        data = prefs.load()
+        self.assertNotIn("vid0002", data["banned"])
+        self.assertEqual(data["artists"]["other"], 0.0)
+
+    def test_remove_event_handles_dislike_and_skip(self):
+        with redirect_stdout(io.StringIO()):
+            prefs.log_event("dislike", "vid0003", "Title", "Artist")
+            prefs.log_event("skip", "vid0004", "Title", "Artist")
+            self.assertTrue(prefs.remove_event("undislike", "vid0003"))
+            self.assertTrue(prefs.remove_event("unskip", "vid0004"))
+        data = prefs.load()
+        self.assertNotIn("dislikes", data["tracks"]["vid0003"])
+        self.assertNotIn("skips", data["tracks"]["vid0004"])
+
     def test_log_event_ignores_empty_video_id(self):
         with redirect_stdout(io.StringIO()):
             prefs.log_event("ban", "", "No id", "Artist")

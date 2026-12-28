@@ -76,9 +76,9 @@ class ControlServerTests(unittest.TestCase):
             base = f"http://127.0.0.1:{server.server_port}"
             home = urllib.request.urlopen(base + "/").read().decode()
             for marker in ("Mau dengar apa", "Liked Songs", "Disliked Songs",
-                           "History", "Baru diputar", "/search", "/start",
-                           "bottom-nav", "mini-dock", "view-player",
-                           "hashchange"):
+                           "Banned Songs", "History", "Baru diputar", "/search",
+                           "/start", "bottom-nav", "mini-dock", "view-player",
+                           "hashchange", "row-remove", "i-trash", "removeOption"):
                 self.assertIn(marker, home)
 
             page = urllib.request.urlopen(base + "/player").read().decode()
@@ -107,7 +107,10 @@ class ControlServerTests(unittest.TestCase):
             self.assertEqual(result["ok"], True)
             result = json.loads(urllib.request.urlopen(base + "/action/seek?position=42.5").read())
             self.assertEqual(result["ok"], True)
-            self.assertEqual(controller.calls, ["start:abc123", "next", "seek:42.5"])
+            result = json.loads(urllib.request.urlopen(base + "/action/unlike?id=abc123").read())
+            self.assertEqual(result["ok"], True)
+            self.assertEqual(controller.calls,
+                             ["start:abc123", "next", "seek:42.5", "unlike:abc123"])
 
             with mock.patch.object(musebox_control, "fetch_art", return_value=b"\xff\xd8jpeg"):
                 with urllib.request.urlopen(base + "/art/abc123.jpg") as art:
@@ -271,6 +274,15 @@ class RadioControlTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         popen.assert_not_called()
 
+    def test_state_reports_taste_flags_for_current_track(self):
+        data = {"tracks": {"abc": {"likes": 2, "dislikes": 1}},
+                "banned": ["abc"], "artists": {}}
+        with mock.patch.object(musebox_radio.prefs, "load", return_value=data):
+            state = self.control.state()
+        self.assertEqual(state["likes"], 2)
+        self.assertEqual(state["dislikes"], 1)
+        self.assertTrue(state["banned"])
+
     def test_queue_returns_upcoming_tracks(self):
         self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
         self.assertEqual(self.control.queue()["upcoming"][0]["id"], "next1")
@@ -299,12 +311,31 @@ class RadioControlTests(unittest.TestCase):
         self.assertFalse(self.control.action("seek", "nan")["ok"])
 
     def test_like_and_ban_feedback(self):
-        with mock.patch.object(musebox_radio.prefs, "log_event") as log_event:
+        empty = {"tracks": {}, "banned": [], "artists": {}}
+        with mock.patch.object(musebox_radio.prefs, "log_event") as log_event, \
+             mock.patch.object(musebox_radio.prefs, "load", return_value=empty):
             self.control.action("like")
             log_event.assert_called_with("like", "abc", "Song", "Artist")
             self.control.action("ban")
             log_event.assert_called_with("ban", "abc", "Song", "Artist")
         self.assertEqual(self.player.commands[-1], ("playlist-next", "force"))
+
+    def test_feedback_delete_actions_use_target_track(self):
+        data = {"tracks": {"abc": {"title": "Song", "artist": "Artist"}},
+                "banned": ["abc"], "artists": {}}
+        with mock.patch.object(musebox_radio.prefs, "load", return_value=data), \
+             mock.patch.object(musebox_radio.prefs, "remove_event",
+                               return_value=True) as remove_event:
+            for action, value in (("unlike", None), ("undislike", "other12"),
+                                  ("unban", "abc"), ("unskip", None)):
+                self.assertTrue(self.control.action(action, value)["ok"])
+        self.assertEqual([call.args for call in remove_event.call_args_list],
+                         [("unlike", "abc"), ("undislike", "other12"),
+                          ("unban", "abc"), ("unskip", "abc")])
+        with mock.patch.object(musebox_radio.prefs, "load", return_value=data), \
+             mock.patch.object(musebox_radio.prefs, "remove_event",
+                               return_value=False):
+            self.assertFalse(self.control.action("unban", "abc")["ok"])
 
 
 if __name__ == "__main__":

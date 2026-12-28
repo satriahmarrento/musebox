@@ -12,7 +12,7 @@ Musebox is the successor to `yt-cli`. The old terminal-centered flow is replaced
 - **Resilient streaming** — mpv and the browser both play through the local chunked proxy, so 403-prone long requests are split into safe ranges and stale URLs are refreshed automatically.
 - **Reliable saved taste** — likes, dislikes, bans, and history are written with file locking and atomic replaces, preserving changes across terminal and web feedback.
 - **Up-next queue** — the full player shows the next tracks from the live queue, and library counts refresh immediately after like/dislike/ban.
-- **Spotify-style home & library** — search songs/artists, mood shortcuts, recently played shelf, **Liked Songs**, **Disliked Songs**, history playlist, and favourite-artist chips; tap any track to start radio from it.
+- **Spotify-style home & library** — search songs/artists, mood shortcuts, recently played shelf, **Liked Songs**, **Disliked Songs**, **Banned Songs**, history playlist, and favourite-artist chips; tap any track to start radio from it, or remove likes/dislikes/bans directly from the list.
 - **Native Chrome media controls** — audio is played by the browser itself, so Chrome shows the media notification / lock-screen controls like YouTube Music: play, pause, next, previous, artwork, title, and artist.
 - **Exact-first radio** — `musebox "coldplay yellow"` plays the matching track first, then continues into a shuffled personalized station.
 - **Smarter next-track engine** — blends the current radio only with liked tracks whose artist is already connected to that radio/current artist (no cross-genre mixing), caps and rotates repeated artists, adds discovery for connected unseen artists, cools down recent plays, and weights likes/dislikes/skips with capped affinity so one favourite artist can't dominate.
@@ -61,6 +61,12 @@ musebox-like    VIDEO_ID "Title" "Artist"
 musebox-dislike VIDEO_ID "Title" "Artist"
 musebox-skip    VIDEO_ID "Title" "Artist"
 musebox-ban     VIDEO_ID "Title" "Artist"
+
+# Remove feedback (full CRUD)
+musebox-unlike    VIDEO_ID
+musebox-undislike VIDEO_ID
+musebox-unskip    VIDEO_ID
+musebox-unban     VIDEO_ID
 
 # Inspect / reset your taste profile
 musebox-show

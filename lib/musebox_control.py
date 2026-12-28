@@ -18,7 +18,10 @@ def app_page():
         return handle.read()
 
 
-ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio", "mpv-audio"}
+ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip",
+           "ban", "unlike", "undislike", "unskip", "unban", "stop", "seek",
+           "browser-audio", "mpv-audio"}
+FEEDBACK_ACTIONS = {"like", "dislike", "skip", "ban", "unlike", "undislike", "unskip", "unban"}
 ART_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ART_CACHE = {}
 ART_LOCK = threading.Lock()
@@ -354,6 +357,9 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                         if name == "seek":
                             position = (params.get("position") or [""])[0]
                             result = controller.action(name, value=position)
+                        elif name in FEEDBACK_ACTIONS and (params.get("id") or params.get("video_id")):
+                            value = (params.get("id") or params.get("video_id"))[0]
+                            result = controller.action(name, value=value)
                         else:
                             result = controller.action(name)
                     except Exception as exc:

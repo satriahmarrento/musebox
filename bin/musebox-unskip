@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Usage: musebox-unskip <video-id>
+[ -n "$1" ] || { echo "usage: musebox-unskip <video-id>" >&2; exit 2; }
+exec python3 "$HOME/.config/musebox/lib/musebox_preferences.py" remove unskip "$1"
