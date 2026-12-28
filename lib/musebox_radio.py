@@ -9,6 +9,7 @@ Keys (active while playing):
     L  like        D  dislike        B  ban
 """
 
+import itertools
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -49,7 +51,30 @@ FORMATS = ["251", "140", "250", "249", "234", "233", "139"]
 PREFETCH_AHEAD = 3
 MPV_AHEAD = 3
 CACHE_LOCK = threading.Lock()
-MOOD_RE = re.compile(r"^(lofi|chill|hiphop|hip hop|rock|jazz|pop|rap|mood|mix)(\s|$)", re.I)
+MOOD_RE = re.compile(
+    r"^(lofi(\s+hip\s*hop)?|chill|hip\s*hop|rock|jazz|pop|rap|mood|mix)"
+    r"(\s+(music|mix|playlist|beats|vibes))?$",
+    re.I,
+)
+
+
+def _write_json_atomic(path, payload, indent=None):
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
+                               suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=indent)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 # VisionOS needs no JS player and returns direct audio URLs in one request.
 # YouTube demands a visitorData token or it answers LOGIN_REQUIRED.
@@ -274,10 +299,7 @@ def _cache_store(video_id, url, meta=None):
                 if meta and meta.get(key):
                     entry[key] = meta[key]
             data[video_id] = entry
-            tmp = CACHE_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump(data, handle)
-            os.replace(tmp, CACHE_PATH)
+            _write_json_atomic(CACHE_PATH, data)
     except Exception:
         pass
 
@@ -316,20 +338,17 @@ def get_visitor(force=False):
             _VISITOR["value"] = value
             _VISITOR["ts"] = now
             try:
-                os.makedirs(CONFIG_DIR, exist_ok=True)
-                tmp = VISITOR_PATH + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as handle:
-                    json.dump({"value": value, "ts": now}, handle)
-                os.replace(tmp, VISITOR_PATH)
+                _write_json_atomic(VISITOR_PATH, {"value": value, "ts": now})
             except Exception:
                 pass
             if previous and previous != value:
                 # URLs signed for an older visitor token can be rejected by
                 # googlevideo with HTTP 403; drop cached URLs from that token.
-                try:
-                    os.unlink(CACHE_PATH)
-                except OSError:
-                    pass
+                with CACHE_LOCK:
+                    try:
+                        os.unlink(CACHE_PATH)
+                    except OSError:
+                        pass
         return value
 
 
@@ -342,7 +361,13 @@ def probe_url(url, timeout=8):
                                     "Range": "bytes=0-1", "Accept": "*/*"})
         with urlopen(req, timeout=timeout) as resp:
             return resp.status in (200, 206)
-    except Exception:
+    except Exception as exc:
+        close = getattr(exc, "close", None)
+        if close:
+            try:
+                close()
+            except Exception:
+                pass
         return False
 
 
@@ -385,18 +410,17 @@ def resolve_innertube(video_id, force_visitor=False):
 
 
 def resolve_ytdlp(video_id):
-    for fmt in FORMATS:
-        args = [shutil.which("yt-dlp") or "yt-dlp", "-f", fmt, "-g",
-                "--no-warnings", "--no-playlist",
-                "https://www.youtube.com/watch?v=" + video_id]
-        try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=45)
-        except Exception:
-            continue
-        for line in (proc.stdout or "").splitlines():
-            line = line.strip()
-            if line.startswith("http") and probe_url(line):
-                return line
+    args = [shutil.which("yt-dlp") or "yt-dlp", "-f", "/".join(FORMATS), "-g",
+            "--no-warnings", "--no-playlist",
+            "https://www.youtube.com/watch?v=" + video_id]
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    except Exception:
+        return None
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("http") and probe_url(line):
+            return line
     return None
 
 
@@ -407,10 +431,7 @@ def _cache_delete(video_id):
             if video_id not in data:
                 return
             data.pop(video_id, None)
-            tmp = CACHE_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump(data, handle)
-            os.replace(tmp, CACHE_PATH)
+            _write_json_atomic(CACHE_PATH, data)
     except Exception:
         pass
 
@@ -435,6 +456,16 @@ def resolve_track(video_id, force_fresh=False):
 
 def resolve_url(video_id):
     return resolve_track(video_id)[0]
+
+
+def resolve_proxy(video_id, force_fresh=False):
+    """Resolver for the local stream proxy: reuse cache without a probe round-trip."""
+    if not force_fresh:
+        with CACHE_LOCK:
+            cached = _cache_load().get(video_id)
+        if cached and time.time() - cached.get("ts", 0) < CACHE_TTL and cached.get("url"):
+            return cached["url"], cached
+    return resolve_track(video_id, force_fresh=True)
 
 
 # --------------------------------------------------------------------- mpv
@@ -486,6 +517,7 @@ class Mpv:
 
         self.proc = subprocess.Popen(cmd)
         self.lock = threading.Lock()
+        self._query_ids = itertools.count(1)
         _write_lock(os.getpid(), self.proc.pid)
 
         for _ in range(250):
@@ -523,10 +555,11 @@ class Mpv:
     def query(self, sock, prop):
         if sock is None:
             return None
+        request_id = next(self._query_ids)
         try:
             with self.lock:
                 sock.sendall((json.dumps({"command": ["get_property", prop],
-                                          "request_id": 1}) + "\n").encode())
+                                          "request_id": request_id}) + "\n").encode())
                 deadline = time.time() + 5
                 buf = b""
                 while time.time() < deadline:
@@ -540,7 +573,7 @@ class Mpv:
                             msg = json.loads(line.decode())
                         except Exception:
                             continue
-                        if msg.get("request_id") == 1:
+                        if msg.get("request_id") == request_id:
                             return msg.get("data")
         except Exception:
             return None
@@ -574,9 +607,7 @@ class Mpv:
 
 def _write_lock(wrapper_pid, mpv_pid):
     try:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        with open(LOCK_PATH, "w", encoding="utf-8") as handle:
-            json.dump({"wrapper": wrapper_pid, "mpv": mpv_pid}, handle)
+        _write_json_atomic(LOCK_PATH, {"wrapper": wrapper_pid, "mpv": mpv_pid})
     except Exception:
         pass
 
@@ -600,9 +631,32 @@ def _kill_pid(pid):
         pass
 
 
+def _pid_matches(pid, marker):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return marker in handle.read()
+    except FileNotFoundError:
+        if os.path.isdir("/proc"):
+            return False
+    except Exception:
+        return False
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                             capture_output=True, text=True, timeout=2).stdout
+        return marker.decode("utf-8", "ignore") in out
+    except Exception:
+        return False
+
+
 def _kill_stale_mpv():
+    if not os.path.isdir("/proc"):
+        return
     marker = IPC_PATH.encode()
-    for entry in os.listdir("/proc"):
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return
+    for entry in entries:
         if not entry.isdigit():
             continue
         pid = int(entry)
@@ -627,9 +681,10 @@ def acquire_single_instance():
             old = parsed if isinstance(parsed, dict) else {"wrapper": parsed}
     except Exception:
         old = {}
+    markers = {"mpv": IPC_PATH.encode(), "wrapper": b"musebox_radio.py"}
     for key in ("mpv", "wrapper"):
         pid = old.get(key)
-        if pid and pid != os.getpid():
+        if pid and pid != os.getpid() and _pid_matches(pid, markers[key]):
             _kill_pid(pid)
     _kill_stale_mpv()
     _write_lock(os.getpid(), None)
@@ -637,28 +692,25 @@ def acquire_single_instance():
 
 def release_single_instance():
     try:
-        os.unlink(LOCK_PATH)
-    except OSError:
+        with open(LOCK_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict) and data.get("wrapper") == os.getpid():
+            os.unlink(LOCK_PATH)
+    except Exception:
         pass
 
 
 def write_current(track):
     try:
-        tmp = CURRENT_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(track, handle, ensure_ascii=False)
-        os.replace(tmp, CURRENT_PATH)
+        _write_json_atomic(CURRENT_PATH, track)
     except Exception:
         pass
 
 
 def log_play(track):
     try:
-        subprocess.run([sys.executable, os.path.join(LIB_DIR, "musebox_preferences.py"),
-                        "log", "play", track["id"], track.get("title", ""),
-                        track.get("artist", "")],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=10)
+        prefs.log_event("play", track["id"], track.get("title", ""),
+                        track.get("artist", ""))
     except Exception:
         pass
 
@@ -738,16 +790,18 @@ def related_liked_seed_ids(preferences, primary_rows, current_artist="", banned=
     return [video_id for _, video_id in rows]
 
 
-def collection_rows(kind, limit=None):
+def collection_rows(kind, limit=None, data=None):
     """Tracks you liked or disliked, newest-taste first."""
+    data = data if data is not None else prefs.load()
+    banned = set(data.get("banned", []))
     if kind == "history":
-        return recent_tracks(limit or 200)
-    data = prefs.load()
+        return [row for row in recent_tracks(limit or 200)
+                if row.get("id") not in banned]
     field = "likes" if kind == "liked" else "dislikes"
     rows = []
     for video_id, track in data.get("tracks", {}).items():
         count = int(track.get(field) or 0)
-        if count > 0:
+        if count > 0 and video_id not in banned:
             rows.append({"id": video_id, "title": track.get("title", ""),
                          "artist": track.get("artist", ""), "count": count})
     rows.sort(key=lambda row: (-row["count"], row["title"].lower()))
@@ -756,7 +810,7 @@ def collection_rows(kind, limit=None):
 
 class RadioControl:
     """Adapter between the phone web remote and the active mpv playlist."""
-    ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio")
+    ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio", "mpv-audio")
 
     def __init__(self, player, entries, entries_lock):
         self.player = player
@@ -779,6 +833,7 @@ class RadioControl:
     def state(self):
         track = self.current() or {}
         return {
+            "pid": os.getpid(),
             "id": track.get("id", ""),
             "title": track.get("title", "") or track.get("id", ""),
             "artist": track.get("artist", ""),
@@ -791,9 +846,9 @@ class RadioControl:
         data = prefs.load()
         ranked = sorted(((name, float(score)) for name, score in data.get("artists", {}).items()
                          if float(score) > 0), key=lambda item: item[1], reverse=True)[:8]
-        liked = collection_rows("liked")
-        disliked = collection_rows("disliked")
-        history = collection_rows("history", limit=200)
+        liked = collection_rows("liked", data=data)
+        disliked = collection_rows("disliked", data=data)
+        history = collection_rows("history", limit=200, data=data)
         return {
             "recent": history[:8],
             "history": history,
@@ -815,17 +870,24 @@ class RadioControl:
     def queue(self):
         pos = self._pos()
         with self.entries_lock:
-            items = [dict(row) for row in self.entries]
-        upcoming = items[pos + 1:pos + 9] if isinstance(pos, int) and 0 <= pos < len(items) else []
+            if isinstance(pos, int) and 0 <= pos < len(self.entries):
+                upcoming = [dict(row) for row in self.entries[pos + 1:pos + 9]]
+            else:
+                upcoming = []
         return {"upcoming": upcoming}
 
     def start(self, video_id, title="", artist=""):
         if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
             return {"ok": False, "message": "ID lagu tidak valid"}
+        if video_id in set(prefs.load().get("banned", [])):
+            return {"ok": False, "message": "Lagu ini ada di daftar ban"}
         write_current({"id": video_id, "title": title, "artist": artist, "duration": ""})
         env = dict(os.environ)
         env["MUSEBOX_NO_BROWSER"] = "1"
         env["MUSEBOX_RESTART_DELAY"] = "0.6"
+        port = getattr(self, "port", None)
+        if port:
+            env["MUSEBOX_PORT"] = str(port)
         try:
             subprocess.Popen(
                 [sys.executable, os.path.join(LIB_DIR, "musebox_radio.py"), video_id, "20"],
@@ -862,6 +924,9 @@ class RadioControl:
             # mpv stays as the queue/timeline engine without sound.
             self.player.command("set_property", "mute", True)
             return {"ok": True}
+        if name == "mpv-audio":
+            self.player.command("set_property", "mute", False)
+            return {"ok": True}
         if name == "next":
             self.player.command("playlist-next", "force")
             return {"ok": True}
@@ -888,11 +953,7 @@ class RadioControl:
 
 def write_control_url(url):
     try:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        tmp = CONTROL_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump({"pid": os.getpid(), "url": url}, handle)
-        os.replace(tmp, CONTROL_PATH)
+        _write_json_atomic(CONTROL_PATH, {"pid": os.getpid(), "url": url})
     except Exception:
         pass
 
@@ -1046,15 +1107,23 @@ def main():
         stream_base = None
         try:
             port = int(os.environ.get("MUSEBOX_PORT", "8765"))
-            server = musebox_control.start_server(control, port=port, resolver=resolve_track)
+            server = musebox_control.start_server(control, port=port, resolver=resolve_proxy)
             control_url = f"http://127.0.0.1:{server.server_port}"
             stream_base = control_url
+            control.port = server.server_port
             write_control_url(control_url)
             print(f"🎵 Musebox: {control_url}  (player: {control_url}/player)", flush=True)
-            if os.environ.get("MUSEBOX_NO_BROWSER") != "1" and shutil.which("am"):
-                subprocess.Popen(
-                    ["am", "start", "-a", "android.intent.action.VIEW", "-d", control_url],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if os.environ.get("MUSEBOX_NO_BROWSER") != "1":
+                if shutil.which("am"):
+                    subprocess.Popen(
+                        ["am", "start", "-a", "android.intent.action.VIEW", "-d", control_url],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif shutil.which("xdg-open"):
+                    subprocess.Popen(["xdg-open", control_url],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif shutil.which("open"):
+                    subprocess.Popen(["open", control_url],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as exc:
             print(f"⚠ Web player tidak aktif: {exc}", flush=True)
 
@@ -1186,14 +1255,18 @@ def main():
             last = None
             while player_alive():
                 pos = player.query(sock, "playlist-pos")
+                track = None
                 with entries_lock:
-                    entry_count = len(entries)
-                if isinstance(pos, int) and pos != last and 0 <= pos < entry_count:
-                    last = pos
-                    with entries_lock:
-                        track = entries[pos]
-                    write_current(track)
-                    log_play(track)
+                    if isinstance(pos, int) and 0 <= pos < len(entries):
+                        track = dict(entries[pos])
+                if track is not None:
+                    key = (pos, track.get("id"))
+                    if key != last:
+                        last = key
+                        write_current(track)
+                        log_play(track)
+                elif isinstance(pos, int):
+                    last = None
 
                 # If a song is banned during playback, remove it from mpv's
                 # already-appended upcoming queue as well as future batches.

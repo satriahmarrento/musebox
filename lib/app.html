@@ -70,7 +70,7 @@ body.is-paused .dot { background: var(--muted); box-shadow: 0 0 0 4px oklch(76% 
 .hero h1 { margin: 0 0 8px; font-size: 2rem; line-height: 1.12; letter-spacing: -.025em; text-wrap: balance; }
 .hero p { margin: 0; color: var(--muted); font-size: .9rem; line-height: 1.5; max-width: 46ch; }
 .search { display: flex; gap: 10px; max-width: 680px; }
-.search input { flex: 1; min-width: 0; height: 50px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); color: var(--text); padding: 0 16px; font: inherit; font-size: .95rem; outline: none; }
+.search input { flex: 1; min-width: 0; height: 50px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); color: var(--text); padding: 0 16px; font: inherit; font-size: 1rem; outline: none; }
 .search input::placeholder { color: var(--faint); }
 .search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px oklch(84% 0.19 145 / .18); }
 .search button { height: 50px; padding: 0 18px; border: 0; border-radius: 15px; background: var(--accent); color: var(--accent-ink); font: inherit; font-size: .88rem; font-weight: 700; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -131,6 +131,7 @@ body.is-paused .dot { background: var(--muted); box-shadow: 0 0 0 4px oklch(76% 
 .mini-dock button:hover { background: oklch(31% 0.035 268); }
 #dock-arm { width: auto; padding: 0 12px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font: inherit; font-size: .75rem; font-weight: 700; }
 #dock-arm.hidden { display: none; }
+#dock-arm:not(.hidden) ~ #dock-next { display: none; }
 
 /* Bottom nav */
 .bottom-nav { width: 100%; height: calc(60px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: oklch(11% 0.02 268 / .95); border-top: 1px solid var(--line); display: flex; align-items: stretch; }
@@ -196,6 +197,8 @@ body.player-open .app { padding-top: max(18px, env(safe-area-inset-top)); paddin
 body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
 @media (pointer: coarse) {
   .seek { block-size: 44px; }
+  .mood-chip, .chip-artist, .link-btn, .back, #p-stop { min-height: 44px; }
+  .mini-dock button { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 760px) {
   .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -238,7 +241,7 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
 <header class="topbar" id="topbar">
   <a class="brand" href="#home">musebox</a>
   <span class="dot" aria-hidden="true"></span>
-  <span class="status" id="status">Memuat</span>
+  <span class="status" id="status" role="status" aria-live="polite">Memuat</span>
 </header>
 
 <main class="app">
@@ -249,9 +252,9 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
     </div>
     <form class="search" id="home-search-form" role="search">
       <input id="home-search-input" type="search" placeholder="Cari lagu atau artist…" autocomplete="off" aria-label="Cari lagu atau artist">
-      <button type="submit"><svg class="icon"><use href="#i-search"/></svg><span>Cari</span></button>
+      <button type="submit" aria-label="Cari"><svg class="icon"><use href="#i-search"/></svg><span>Cari</span></button>
     </form>
-    <div class="mood-chips" aria-label="Pintasan suasana">
+    <div class="mood-chips" role="group" aria-label="Pintasan suasana">
       <button class="mood-chip" type="button" data-query="lofi hip hop">Lofi</button>
       <button class="mood-chip" type="button" data-query="chill">Chill</button>
       <button class="mood-chip" type="button" data-query="hip hop">Hip Hop</button>
@@ -283,7 +286,7 @@ body.player-open #toast { bottom: max(22px, env(safe-area-inset-bottom)); }
     <div class="view-head"><div><h2>Cari</h2><div class="view-sub">Lagu, artist, album — dari YouTube Music</div></div></div>
     <form class="search" id="search-form" role="search">
       <input id="search-input" type="search" placeholder="Cari lagu atau artist…" autocomplete="off" aria-label="Cari lagu atau artist">
-      <button type="submit"><svg class="icon"><use href="#i-search"/></svg><span>Cari</span></button>
+      <button type="submit" aria-label="Cari"><svg class="icon"><use href="#i-search"/></svg><span>Cari</span></button>
     </form>
     <div id="search-meta" role="status"></div>
     <div class="rows" id="search-rows"></div>
@@ -383,25 +386,39 @@ const ms = "mediaSession" in navigator ? navigator.mediaSession : null;
 const AUDIO_KEY = "musebox:audio-ready";
 const S = {
   data: null, state: null, audioReady: false, audioTrackId: "", mediaTrackId: "",
-  audioLoadToken: 0, seeking: false,
+  audioLoadToken: 0, seeking: false, lastSeek: null, lastAudioToast: 0,
   endedFor: "", queueFor: "", queueSig: "",
-  stopped: false, starting: null, searchSeq: 0, searchQuery: "", searchedQuery: "",
-  lastMainView: "home", lastArtId: "", dockArtId: "", toastTimer: null, stopTimer: null
+  stopped: false, stoppedPid: null, starting: null, startSeq: 0, startTimer: null,
+  stateSeq: 0, homeSeq: 0, homeAt: 0, queueSeq: 0, serverPid: null,
+  searchSeq: 0, searchQuery: "", searchedQuery: "",
+  lastMainView: "home", listFrom: "", playerFrom: "",
+  lastArtId: "", dockArtId: "", toastTimer: null, stopTimer: null
 };
 
 function fmt(sec) { sec = Math.max(0, Math.floor(Number(sec) || 0)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
 function artwork(id) { return "/art/" + encodeURIComponent(id) + ".jpg"; }
 function setIcon(el, symbol) { const use = el.querySelector("use"); if (use) use.setAttribute("href", "#" + symbol); }
+function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+function watchImage(img) {
+  img.addEventListener("error", () => { img.style.visibility = "hidden"; });
+  img.addEventListener("load", () => { img.style.visibility = "visible"; });
+}
 function toast(msg) {
   $("toast").textContent = msg;
   $("toast").classList.add("show");
   clearTimeout(S.toastTimer);
   S.toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2000);
 }
-async function api(path) {
-  const r = await fetch(path, { cache: "no-store" });
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  return r.json();
+async function api(path, timeout = 8000) {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
+  try {
+    const r = await fetch(path, { cache: "no-store", signal: controller ? controller.signal : undefined });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /* ---------- routing (hash SPA, audio stays alive) ---------- */
@@ -416,18 +433,27 @@ function applyRoute() {
   const views = { home: "view-home", search: "view-search", library: "view-library", list: "view-list", player: "view-player" };
   for (const [key, id] of Object.entries(views)) $(id).hidden = key !== view;
   document.body.classList.toggle("player-open", view === "player");
-  $("nav-home").classList.toggle("active", view === "home");
-  $("nav-search").classList.toggle("active", view === "search");
-  $("nav-library").classList.toggle("active", view === "library");
+  let navMain = view;
+  if (view === "list") navMain = S.listFrom || (kind === "history" ? "home" : "library");
+  if (navMain === "list" || navMain === "player") navMain = "";
+  $("nav-home").classList.toggle("active", navMain === "home");
+  $("nav-search").classList.toggle("active", navMain === "search");
+  $("nav-library").classList.toggle("active", navMain === "library");
   if (view === "list") renderCollection(kind);
   if (view === "search" && S.searchQuery && S.searchQuery !== S.searchedQuery) runSearch(S.searchQuery);
-  if ((view === "home" || view === "library") && !S.data) loadHome();
+  if ((view === "home" || view === "library" || view === "list") &&
+      (!S.data || Date.now() - S.homeAt > 5000)) loadHome();
   if (view === "player") loadQueue();
   const scroller = document.querySelector(".app");
   if (scroller) scroller.scrollTop = 0;
 }
 function go(hash) {
-  if (location.hash.replace(/^#/, "") === hash) applyRoute();
+  const current = location.hash.replace(/^#/, "") || "home";
+  if (hash.startsWith("list/") && !current.startsWith("list/") && current !== "player") {
+    S.listFrom = current;
+  }
+  if (hash === "player" && current !== "player") S.playerFrom = current;
+  if (current === hash) applyRoute();
   else location.hash = hash;
 }
 
@@ -437,6 +463,7 @@ function makeRow(row, metaText) {
   btn.type = "button"; btn.className = "row";
   const img = document.createElement("img");
   img.loading = "lazy"; img.width = 44; img.height = 44; img.alt = ""; img.src = artwork(row.id);
+  watchImage(img);
   const mid = document.createElement("span"); mid.className = "row-mid";
   const title = document.createElement("span"); title.className = "row-title"; title.textContent = row.title || row.id;
   const artist = document.createElement("span"); artist.className = "row-artist"; artist.textContent = row.artist || "Unknown artist";
@@ -450,6 +477,7 @@ function makeCard(row) {
   const btn = document.createElement("button"); btn.type = "button"; btn.className = "track-card";
   const cover = document.createElement("span"); cover.className = "track-cover";
   const img = document.createElement("img"); img.loading = "lazy"; img.alt = ""; img.src = artwork(row.id);
+  watchImage(img);
   const chip = document.createElement("span"); chip.className = "play-chip";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "icon");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use"); use.setAttribute("href", "#i-play"); svg.append(use);
@@ -520,7 +548,12 @@ function renderHome(data) {
   renderArtists($("lib-artists"), data.artists);
 }
 function renderCollection(kind) {
-  if (!S.data) return;
+  if (!S.data) {
+    $("list-title").textContent = "Memuat…";
+    $("list-sub").textContent = "";
+    fillRows($("list-rows"), [], "Memuat koleksi…", null);
+    return;
+  }
   const cfg = {
     liked: { title: "Liked Songs", rows: S.data.liked, meta: (r) => r.count + " like", empty: "Belum ada lagu yang di-like." },
     disliked: { title: "Disliked Songs", rows: S.data.disliked, meta: (r) => r.count + " dislike", empty: "Belum ada lagu yang di-dislike." },
@@ -534,7 +567,11 @@ function renderCollection(kind) {
 /* ---------- search ---------- */
 async function runSearch(query) {
   const q = (query || "").trim();
-  if (!q) return;
+  if (!q) {
+    $("search-meta").textContent = "Ketik judul lagu atau artist.";
+    fillRows($("search-rows"), [], "Belum ada pencarian.", null);
+    return;
+  }
   S.searchQuery = q; S.searchedQuery = q;
   const seq = ++S.searchSeq;
   $("search-meta").textContent = "Mencari di YouTube Music…";
@@ -566,43 +603,72 @@ function goSearch(query) {
   }
 }
 async function loadHome() {
-  try { S.data = await api("/home-data"); renderHome(S.data); if (location.hash.startsWith("#list/")) renderCollection(location.hash.slice(6)); }
-  catch (e) { S.data = null; }
+  const seq = ++S.homeSeq;
+  S.homeAt = Date.now();
+  try {
+    const data = await api("/home-data");
+    if (seq !== S.homeSeq) return;
+    S.data = data;
+    renderHome(data);
+    if (location.hash.startsWith("#list/")) renderCollection(location.hash.slice(6));
+  } catch (e) {
+    if (seq !== S.homeSeq) return;
+    if (!$("view-list").hidden) fillRows($("list-rows"), [], "Tidak bisa memuat koleksi.", null);
+  }
 }
 
 /* ---------- starting a station ---------- */
 async function startStation(row) {
-  if (!row || !row.id || S.starting) return;
+  if (!row || !row.id) return;
+  const seq = ++S.startSeq;
+  const prevPid = S.state && S.state.pid;
+  if (S.startTimer) { clearInterval(S.startTimer); S.startTimer = null; }
   S.starting = row.id;
   toast("Memulai " + (row.title || "lagu") + "…");
+  let j;
   try {
-    const j = await api("/start?" + new URLSearchParams({ id: row.id, title: row.title || "", artist: row.artist || "" }));
-    if (!j.ok) { toast(j.message || "Gagal memutar"); S.starting = null; return; }
-  } catch (e) { toast("Koneksi terputus"); S.starting = null; return; }
+    j = await api("/start?" + new URLSearchParams({ id: row.id, title: row.title || "", artist: row.artist || "" }));
+  } catch (e) {
+    if (seq === S.startSeq) { S.starting = null; toast("Koneksi terputus"); }
+    return;
+  }
+  if (seq !== S.startSeq) return;
+  if (!j.ok) { toast(j.message || "Gagal memutar"); S.starting = null; return; }
   const target = row.id, started = Date.now();
   const timer = setInterval(async () => {
+    if (seq !== S.startSeq) { clearInterval(timer); return; }
     let s = null; try { s = await api("/state"); } catch (e) {}
-    if (s && s.id === target) {
-      clearInterval(timer); S.starting = null;
-      S.stopped = false; S.audioTrackId = ""; S.endedFor = "";
+    if (seq !== S.startSeq) { clearInterval(timer); return; }
+    if (s && s.id === target && s.pid !== prevPid) {
+      clearInterval(timer); S.startTimer = null; S.starting = null;
+      S.serverPid = s.pid; S.stopped = false; S.stoppedPid = null;
+      S.audioTrackId = ""; S.endedFor = "";
       S.mediaTrackId = ""; S.queueFor = ""; S.queueSig = "";
       if (S.audioReady) { try { await fetch("/action/browser-audio", { cache: "no-store" }); } catch (e) {} }
       go("player");
       await refreshState();
     } else if (Date.now() - started > 20000) {
-      clearInterval(timer); S.starting = null; toast("Server belum siap. Coba lagi.");
+      clearInterval(timer); S.startTimer = null; S.starting = null;
+      toast("Server belum siap. Coba lagi.");
     }
   }, 400);
+  S.startTimer = timer;
 }
 
 /* ---------- audio + media session ---------- */
-function failBrowserAudio() {
+function failBrowserAudio(showToast) {
+  const hadAudio = S.audioReady;
   S.audioReady = false;
+  S.audioTrackId = "";
+  S.seeking = false;
   S.audioLoadToken++;
+  try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (e) {}
   if (ms) ms.playbackState = "paused";
   $("gate").classList.remove("hidden");
   $("dock-arm").classList.remove("hidden");
   try { sessionStorage.removeItem(AUDIO_KEY); } catch (e) {}
+  if (hadAudio) fetch("/action/mpv-audio", { cache: "no-store" }).catch(() => {});
+  if (showToast) toast("Audio browser gagal — kembali ke pemutar lokal");
 }
 function playAudio() {
   if (!S.audioReady) return;
@@ -610,8 +676,12 @@ function playAudio() {
   if (!promise || !promise.catch) return;
   promise.catch((err) => {
     if (!err || err.name === "AbortError") return;
-    if (err.name === "NotAllowedError") failBrowserAudio();
-    else toast("Gagal memutar audio di browser");
+    const now = Date.now();
+    if (now - S.lastAudioToast > 3000) {
+      S.lastAudioToast = now;
+      if (err.name !== "NotAllowedError") toast("Gagal memutar audio di browser");
+    }
+    failBrowserAudio(false);
   });
 }
 function syncAudio(s, forceSeek) {
@@ -620,7 +690,8 @@ function syncAudio(s, forceSeek) {
   if (s.id !== S.audioTrackId) {
     S.audioTrackId = s.id;
     S.endedFor = "";
-    const seekTo = Number(s.position) || 0;
+    const seekTo = S.lastSeek && S.lastSeek.id === s.id
+      ? S.lastSeek.target : Number(s.position) || 0;
     const wantPlay = !paused;
     const token = ++S.audioLoadToken;
     audio.src = "/stream/" + encodeURIComponent(s.id);
@@ -647,17 +718,22 @@ function syncAudio(s, forceSeek) {
   }
 }
 async function enableBrowserAudio() {
-  if (S.audioReady || S.stopped) return;
+  if (S.audioReady) return;
+  if (S.stopped) { toast("Radio belum berjalan"); return; }
   const s = S.state || await api("/state").catch(() => null);
   if (!s || !s.id) { toast("Belum ada lagu yang diputar"); return; }
-  try { await fetch("/action/browser-audio", { cache: "no-store" }); } catch (e) { toast("Koneksi terputus"); return; }
+  // Start the mute request and the media load in the tap gesture; awaiting a
+  // network round-trip before play() loses user activation on stricter browsers.
+  const muteRequest = fetch("/action/browser-audio", { cache: "no-store" }).catch(() => null);
   S.audioReady = true;
   try { sessionStorage.setItem(AUDIO_KEY, "1"); } catch (e) {}
   $("gate").classList.add("hidden");
   $("dock-arm").classList.add("hidden");
   syncAudio(s, true);
   if (!s.paused) playAudio();
-  refreshState();
+  const response = await muteRequest;
+  if (!response || !response.ok) failBrowserAudio(true);
+  else refreshState();
 }
 async function restoreBrowserAudio() {
   let wanted = false;
@@ -672,7 +748,7 @@ async function restoreBrowserAudio() {
   if (!s.paused) {
     try { await audio.play(); }
     catch (e) {
-      if (!e || e.name !== "AbortError") failBrowserAudio();
+      if (!e || e.name !== "AbortError") failBrowserAudio(false);
     }
   }
 }
@@ -691,24 +767,33 @@ function currentPosition() {
 function setSeekVisual(fraction) {
   const slider = $("p-seek");
   fraction = Math.min(1, Math.max(0, Number(fraction) || 0));
-  slider.value = String(fraction);
-  slider.style.setProperty("--slider-progress", (fraction * 100).toFixed(2) + "%");
+  const value = String(fraction);
+  if (slider.value !== value) slider.value = value;
+  const percent = (fraction * 100).toFixed(2) + "%";
+  if (slider.style.getPropertyValue("--slider-progress") !== percent) {
+    slider.style.setProperty("--slider-progress", percent);
+  }
 }
 function renderProgress(position, duration) {
   duration = Math.max(0, Number(duration) || 0);
   position = Math.min(duration, Math.max(0, Number(position) || 0));
   const slider = $("p-seek");
   setSeekVisual(duration > 0 ? position / duration : 0);
-  slider.disabled = !(duration > 0);
-  slider.setAttribute("aria-valuetext", fmt(position) + " dari " + fmt(duration));
-  $("p-pos").textContent = fmt(position);
-  $("p-dur").textContent = fmt(duration);
+  if (slider.disabled !== !(duration > 0)) slider.disabled = !(duration > 0);
+  const valueText = fmt(position) + " dari " + fmt(duration);
+  if (slider.getAttribute("aria-valuetext") !== valueText) {
+    slider.setAttribute("aria-valuetext", valueText);
+  }
+  setText($("p-pos"), fmt(position));
+  setText($("p-dur"), fmt(duration));
 }
 async function seekToSeconds(target) {
   const duration = currentDuration();
   if (!(duration > 0) || !S.state || !S.state.id) return;
   target = Math.min(duration, Math.max(0, Number(target) || 0));
-  S.seeking = false;
+  const trackId = S.state.id;
+  S.seeking = true;
+  S.lastSeek = { id: trackId, target };
   S.endedFor = "";
   renderProgress(target, duration);
   if (S.audioReady && audio.readyState >= 1) {
@@ -718,6 +803,7 @@ async function seekToSeconds(target) {
     const j = await api("/action/seek?position=" + encodeURIComponent(target.toFixed(3)));
     if (!j || j.ok === false) toast((j && j.message) || "Gagal memindahkan posisi");
   } catch (e) { toast("Koneksi terputus"); }
+  S.seeking = false;
   refreshState();
 }
 function updateArtwork(id) {
@@ -737,17 +823,39 @@ function updateArtwork(id) {
   cover.src = src;
 }
 async function refreshState() {
-  if (S.stopped) return;
-  let s; try { s = await api("/state"); } catch (e) { return; }
+  const seq = ++S.stateSeq;
+  let s;
+  try {
+    s = await api("/state");
+  } catch (e) {
+    if (seq !== S.stateSeq) return;
+    if (!S.stopped) setText($("status"), "Terputus");
+    return;
+  }
+  if (seq !== S.stateSeq) return;
+  if (S.stopped) {
+    if (!s || !s.id) return;
+    if (S.stoppedPid && s.pid === S.stoppedPid) return;
+    S.stopped = false; S.stoppedPid = null;
+    if (!S.audioReady) {
+      $("gate").classList.remove("hidden");
+      $("dock-arm").classList.remove("hidden");
+    }
+  }
   if (S.state && S.state.id !== s.id) S.seeking = false;
   S.state = s;
+  if (s.pid && s.pid !== S.serverPid) {
+    S.serverPid = s.pid;
+    if (S.audioReady) fetch("/action/browser-audio", { cache: "no-store" }).catch(() => {});
+  }
   const paused = Boolean(s.paused);
-  $("status").textContent = paused ? "Dijeda" : "Memutar";
-  document.body.classList.toggle("is-paused", paused);
-  document.title = s.title ? s.title + " · musebox" : "musebox";
+  setText($("status"), paused ? "Dijeda" : (s.id ? "Memutar" : "Siap"));
+  document.body.classList.toggle("is-paused", paused || !s.id);
+  const docTitle = s.title ? s.title + " · musebox" : "musebox";
+  if (document.title !== docTitle) document.title = docTitle;
 
-  $("p-title").textContent = s.title || "Tidak ada lagu";
-  $("p-artist").textContent = s.artist || "";
+  setText($("p-title"), s.title || "Tidak ada lagu");
+  setText($("p-artist"), s.artist || "");
   $("p-toggle").setAttribute("aria-label", paused ? "Putar" : "Jeda");
   setIcon($("p-toggle"), paused ? "i-play" : "i-pause");
   updateArtwork(s.id || "");
@@ -759,18 +867,25 @@ async function refreshState() {
   if (!S.seeking) renderProgress(position, duration);
 
   if (s.id) {
-    $("dock-title").textContent = s.title || s.id;
-    $("dock-artist").textContent = s.artist || "Unknown artist";
-    if (s.id !== S.dockArtId) { S.dockArtId = s.id; $("dock-cover").src = artwork(s.id); }
+    setText($("dock-title"), s.title || s.id);
+    setText($("dock-artist"), s.artist || "Unknown artist");
+    if (s.id !== S.dockArtId) {
+      S.dockArtId = s.id;
+      const cover = $("dock-cover");
+      cover.style.visibility = "visible";
+      cover.src = artwork(s.id);
+    }
     setIcon($("dock-toggle"), paused ? "i-play" : "i-pause");
     $("dock-toggle").setAttribute("aria-label", paused ? "Putar" : "Jeda");
   } else {
-    $("dock-title").textContent = "Belum ada lagu";
-    $("dock-artist").textContent = "Cari lagu untuk mulai";
+    setText($("dock-title"), "Belum ada lagu");
+    setText($("dock-artist"), "Cari lagu untuk mulai");
+    setIcon($("dock-toggle"), "i-play");
+    $("dock-toggle").setAttribute("aria-label", "Putar");
   }
 
   syncAudio(s, false);
-  if (s.id && !$("view-player").hidden && s.id !== S.queueFor) { S.queueFor = s.id; loadQueue(); }
+  if (s.id && !$("view-player").hidden && s.id !== S.queueFor) loadQueue();
   if (ms && S.audioReady) {
     if (s.id && s.id !== S.mediaTrackId && typeof MediaMetadata !== "undefined") {
       S.mediaTrackId = s.id;
@@ -779,8 +894,8 @@ async function refreshState() {
         artwork: [{ src: location.origin + artwork(s.id), sizes: "512x512", type: "image/jpeg" }]
       });
     }
-    ms.playbackState = paused ? "paused" : "playing";
-    if (duration > 0 && position <= duration) { try { ms.setPositionState({ duration, position, playbackRate: 1 }); } catch (e) {} }
+    ms.playbackState = (paused || S.endedFor === s.id) ? "paused" : "playing";
+    if (duration > 0 && position >= 0 && position <= duration) { try { ms.setPositionState({ duration, position, playbackRate: 1 }); } catch (e) {} }
   }
 }
 async function act(name) {
@@ -788,33 +903,41 @@ async function act(name) {
     const j = await api("/action/" + encodeURIComponent(name));
     if (j && j.message) toast(j.message);
     if (name === "stop" && j && j.ok !== false) {
+      S.stoppedPid = (S.state && S.state.pid) || S.serverPid || null;
       S.stopped = true; S.audioReady = false; S.seeking = false;
+      S.state = null; S.serverPid = null; S.endedFor = ""; S.mediaTrackId = "";
+      S.queueFor = ""; S.queueSig = ""; S.dockArtId = ""; S.lastSeek = null;
       S.audioLoadToken++;
       audio.pause(); audio.removeAttribute("src"); audio.load(); S.audioTrackId = "";
       renderProgress(0, 0);
       try { sessionStorage.removeItem(AUDIO_KEY); } catch (e) {}
       if (ms) { ms.metadata = null; ms.playbackState = "none"; }
-      $("gate").classList.remove("hidden");
-      $("dock-arm").classList.remove("hidden");
+      $("gate").classList.add("hidden");
+      $("dock-arm").classList.add("hidden");
       $("p-queue").replaceChildren();
-      $("p-title").textContent = "Radio dihentikan"; $("p-artist").textContent = "";
-      $("status").textContent = "Berhenti";
+      $("dock-cover").removeAttribute("src");
+      updateArtwork("");
+      setText($("p-title"), "Radio dihentikan"); setText($("p-artist"), "");
+      setText($("dock-title"), "Belum ada lagu"); setText($("dock-artist"), "Cari lagu untuk mulai");
+      setText($("status"), "Berhenti");
+      setIcon($("p-toggle"), "i-play"); $("p-toggle").setAttribute("aria-label", "Putar");
+      setIcon($("dock-toggle"), "i-play"); $("dock-toggle").setAttribute("aria-label", "Putar");
+      document.body.classList.add("is-paused");
       return;
     }
     if (["like", "dislike", "ban", "skip"].includes(name)) loadHome();
     await refreshState();
   } catch (e) { toast("Koneksi terputus"); }
 }
-function requireAudio(fn) {
-  if (!S.audioReady) { enableBrowserAudio(); return; }
-  fn();
-}
 async function loadQueue() {
+  const seq = ++S.queueSeq;
   try {
     const q = await api("/queue-data");
+    if (seq !== S.queueSeq) return;
     const rows = q.upcoming || [];
+    S.queueFor = S.state && S.state.id || "";
     const sig = rows.map((row) => row.id).join(",");
-    if (sig === S.queueSig) return;
+    if (sig === S.queueSig && $("p-queue").childElementCount) return;
     S.queueSig = sig;
     fillRows($("p-queue"), rows, "Tidak ada lagu berikutnya.", null);
   } catch (e) {}
@@ -837,32 +960,51 @@ audio.addEventListener("timeupdate", () => {
   renderProgress(Math.min(audio.currentTime, duration), duration);
 });
 audio.addEventListener("ended", () => { S.endedFor = S.audioTrackId; setTimeout(refreshState, 350); });
-audio.addEventListener("error", () => { if (S.audioReady) toast("Gagal memuat audio di browser"); });
+audio.addEventListener("error", () => {
+  if (!S.audioReady || !audio.getAttribute("src")) return;
+  const now = Date.now();
+  if (now - S.lastAudioToast > 3000) {
+    S.lastAudioToast = now;
+    toast("Gagal memuat audio di browser");
+  }
+  failBrowserAudio(false);
+});
 
 /* ---------- event wiring ---------- */
 $("home-search-form").addEventListener("submit", (e) => { e.preventDefault(); goSearch($("home-search-input").value); });
 $("search-form").addEventListener("submit", (e) => { e.preventDefault(); runSearch($("search-input").value); });
 document.querySelectorAll(".mood-chip").forEach((chip) => chip.addEventListener("click", () => goSearch(chip.dataset.query)));
 document.querySelectorAll(".js-open").forEach((btn) => btn.addEventListener("click", () => go("list/" + btn.dataset.kind)));
+document.querySelector(".brand").addEventListener("click", (e) => {
+  e.preventDefault();
+  const current = location.hash.replace(/^#/, "") || "home";
+  if (current === "home") {
+    const scroller = document.querySelector(".app");
+    if (scroller) scroller.scrollTop = 0;
+  } else {
+    go("home");
+  }
+});
 $("nav-home").addEventListener("click", () => go("home"));
 $("nav-search").addEventListener("click", () => go("search"));
 $("nav-library").addEventListener("click", () => go("library"));
-$("list-back").addEventListener("click", () => go(S.lastMainView || "home"));
-$("player-back").addEventListener("click", () => go(S.lastMainView || "home"));
+$("list-back").addEventListener("click", () => go(S.listFrom || S.lastMainView || "home"));
+$("player-back").addEventListener("click", () => go(S.playerFrom || S.lastMainView || "home"));
 $("dock-open").addEventListener("click", () => go("player"));
 $("dock-arm").addEventListener("click", enableBrowserAudio);
 $("dock-toggle").addEventListener("click", () => act("toggle"));
 $("dock-next").addEventListener("click", () => act("next"));
 $("gate").addEventListener("click", enableBrowserAudio);
-$("p-prev").addEventListener("click", () => requireAudio(() => act("prev")));
-$("p-toggle").addEventListener("click", () => requireAudio(() => act("toggle")));
-$("p-next").addEventListener("click", () => requireAudio(() => act("next")));
+$("p-prev").addEventListener("click", () => act("prev"));
+$("p-toggle").addEventListener("click", () => act("toggle"));
+$("p-next").addEventListener("click", () => act("next"));
+watchImage($("dock-cover"));
 const seek = $("p-seek");
 seek.addEventListener("input", () => {
   if (!S.state || !S.state.id) return;
-  S.seeking = true;
   const duration = currentDuration();
   if (!(duration > 0)) return;
+  S.seeking = true;
   const fraction = Math.min(1, Math.max(0, Number(seek.value) || 0));
   const position = fraction * duration;
   setSeekVisual(fraction);
@@ -909,15 +1051,17 @@ $("p-stop").addEventListener("click", () => {
 });
 window.addEventListener("hashchange", applyRoute);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { refreshState(); loadHome(); restoreBrowserAudio(); }
+  if (!document.hidden) {
+    refreshState();
+    if (!S.data || Date.now() - S.homeAt > 10000) loadHome();
+    restoreBrowserAudio();
+  }
 });
 window.addEventListener("pageshow", () => { refreshState(); restoreBrowserAudio(); });
 
 if (location.pathname === "/player" && !location.hash) history.replaceState(null, "", "/#player");
 applyRoute();
-loadHome();
-refreshState();
-restoreBrowserAudio();
+refreshState().then(() => restoreBrowserAudio());
 setInterval(refreshState, 1000);
 setInterval(() => { if (!$("view-player").hidden) loadQueue(); }, 4000);
 </script>

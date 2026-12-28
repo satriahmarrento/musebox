@@ -30,15 +30,22 @@ class RadioPolicyTests(unittest.TestCase):
                 "cccccc3": {"title": "Neutral", "artist": "C"},
                 "dddddd4": {"title": "Liked once", "artist": "D", "likes": 1},
             },
-            "banned": [],
+            "banned": ["aaaaaa1"],
             "seed_uses": {},
         }
         with mock.patch.object(musebox_radio.prefs, "load", return_value=data):
             liked = musebox_radio.collection_rows("liked")
             disliked = musebox_radio.collection_rows("disliked")
-        self.assertEqual([row["id"] for row in liked], ["aaaaaa1", "dddddd4"])
-        self.assertEqual(liked[0]["count"], 2)
+        self.assertEqual([row["id"] for row in liked], ["dddddd4"])
         self.assertEqual([row["id"] for row in disliked], ["bbbbbb2"])
+
+    def test_mood_routing_does_not_capture_artist_names(self):
+        self.assertTrue(musebox_radio.MOOD_RE.match("lofi hip hop"))
+        self.assertTrue(musebox_radio.MOOD_RE.match("chill"))
+        self.assertTrue(musebox_radio.MOOD_RE.match("hip hop"))
+        self.assertFalse(musebox_radio.MOOD_RE.match("Pop Smoke"))
+        self.assertFalse(musebox_radio.MOOD_RE.match("Rock and Roll"))
+        self.assertFalse(musebox_radio.MOOD_RE.match("Jazz Cafe"))
 
     def test_rank_rotates_recent_artists_and_caps_same_artist(self):
         rows = [
@@ -80,10 +87,15 @@ class RadioPolicyTests(unittest.TestCase):
         rows = [{"id": "seed1", "title": "Lofi", "artist": "Artist A"}]
         data = {"artists": {"some other artist": 9.0}, "tracks": {}, "seed_uses": {},
                 "banned": []}
-        with mock.patch.object(musebox_preferences, "search", return_value=rows) as search:
-            with mock.patch.object(musebox_preferences, "load", return_value=data):
-                with mock.patch.object(musebox_preferences, "save"):
-                    self.assertEqual(musebox_preferences.pick_seed("lofi"), "seed1")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(musebox_preferences, "PREF_PATH",
+                                   os.path.join(tmp, "preferences.json")), \
+                 mock.patch.object(musebox_preferences, "CURRENT_PATH",
+                                   os.path.join(tmp, "current.json")), \
+                 mock.patch.object(musebox_preferences, "search", return_value=rows) as search:
+                with mock.patch.object(musebox_preferences, "load", return_value=data):
+                    with mock.patch.object(musebox_preferences, "save"):
+                        self.assertEqual(musebox_preferences.pick_seed("lofi"), "seed1")
         search.assert_called_once_with("lofi")
 
     def test_liked_seed_ids_sort_by_likes_and_skip_banned(self):
@@ -119,19 +131,17 @@ class RadioPolicyTests(unittest.TestCase):
         cache_store.assert_called_once()
 
     def test_ytdlp_fallback_skips_validated_bad_urls(self):
-        outputs = {
-            "251": "https://bad.example/403\n",
-            "140": "https://good.example/audio\n",
-        }
         def fake_run(args, **kwargs):
-            fmt = args[args.index("-f") + 1]
-            return type("P", (), {"stdout": outputs.get(fmt, "")})()
+            return type("P", (), {
+                "stdout": "https://bad.example/403\nhttps://good.example/audio\n"
+            })()
         with mock.patch.object(musebox_radio.subprocess, "run", side_effect=fake_run) as run, \
              mock.patch.object(musebox_radio, "probe_url",
-                               side_effect=lambda url: "good.example" in url):
+                               side_effect=lambda url: "good.example" in url) as probe:
             url = musebox_radio.resolve_ytdlp("vid123")
         self.assertEqual(url, "https://good.example/audio")
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(probe.call_count, 2)
 
     def test_recommendations_favor_liked_artists_and_cooldown_recent_tracks(self):
         rows = [
@@ -156,10 +166,15 @@ class RadioPolicyTests(unittest.TestCase):
             {"id": "allowed", "title": "Allowed", "artist": "Artist B"},
         ]
         data = {"artists": {}, "tracks": {}, "seed_uses": {}, "banned": ["blocked"]}
-        with mock.patch.object(musebox_preferences, "search", return_value=rows), \
-             mock.patch.object(musebox_preferences, "load", return_value=data), \
-             mock.patch.object(musebox_preferences, "save"):
-            self.assertEqual(musebox_preferences.pick_seed("test query"), "allowed")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(musebox_preferences, "PREF_PATH",
+                                   os.path.join(tmp, "preferences.json")), \
+                 mock.patch.object(musebox_preferences, "CURRENT_PATH",
+                                   os.path.join(tmp, "current.json")), \
+                 mock.patch.object(musebox_preferences, "search", return_value=rows), \
+                 mock.patch.object(musebox_preferences, "load", return_value=data), \
+                 mock.patch.object(musebox_preferences, "save"):
+                self.assertEqual(musebox_preferences.pick_seed("test query"), "allowed")
 
     def test_seed_picker_saves_metadata_for_first_track_title(self):
         rows = [{"id": "seed", "title": "Seed title", "artist": "Seed artist"}]

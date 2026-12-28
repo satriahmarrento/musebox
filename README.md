@@ -8,6 +8,9 @@ Musebox is the successor to `yt-cli`. The old terminal-centered flow is replaced
 
 - **YouTube Music–style mobile flow** — one persistent SPA at `http://127.0.0.1:8765/` with bottom navigation (**Beranda**, **Cari**, **Library**), mini-player dock, and a full-screen player overlay.
 - **Persistent playback** — browser audio lives at the app root, so switching Beranda/Cari/Library/playlist or opening another tab does not tear down the player; music keeps going. Audio state survives backgrounding/reload when Chrome allows autoplay and re-syncs safely on track changes.
+- **Seekable progress** — drag or tap the progress bar to jump anywhere in the track, or use the slider keyboard controls (±5 seconds, Shift ±30 seconds).
+- **Resilient streaming** — mpv and the browser both play through the local chunked proxy, so 403-prone long requests are split into safe ranges and stale URLs are refreshed automatically.
+- **Reliable saved taste** — likes, dislikes, bans, and history are written with file locking and atomic replaces, preserving changes across terminal and web feedback.
 - **Up-next queue** — the full player shows the next tracks from the live queue, and library counts refresh immediately after like/dislike/ban.
 - **Spotify-style home & library** — search songs/artists, mood shortcuts, recently played shelf, **Liked Songs**, **Disliked Songs**, history playlist, and favourite-artist chips; tap any track to start radio from it.
 - **Native Chrome media controls** — audio is played by the browser itself, so Chrome shows the media notification / lock-screen controls like YouTube Music: play, pause, next, previous, artwork, title, and artist.

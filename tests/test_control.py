@@ -120,6 +120,14 @@ class ControlServerTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(base + "/stream/abc123")
             caught.exception.close()
+
+            for headers in ({"Origin": "http://evil.example"},
+                            {"Sec-Fetch-Site": "cross-site"}):
+                request = urllib.request.Request(base + "/state", headers=headers)
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(request)
+                self.assertEqual(caught.exception.code, 403)
+                caught.exception.close()
         finally:
             server.shutdown()
             server.server_close()
@@ -197,6 +205,14 @@ class StreamProxyTests(unittest.TestCase):
                                  f"bytes 100-199/{len(payload)}")
                 self.assertEqual(response.read(), payload[100:200])
 
+            request = urllib.request.Request(base + "/stream/abc123",
+                                             headers={"Range": "bytes=-128"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.headers["Content-Range"],
+                                 f"bytes {len(payload)-128}-{len(payload)-1}/{len(payload)}")
+                self.assertEqual(response.read(), payload[-128:])
+
             with urllib.request.urlopen(base + "/stream/abc123", timeout=5) as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.read(), payload)
@@ -240,6 +256,20 @@ class RadioControlTests(unittest.TestCase):
         self.control.action("browser-audio")
         self.assertEqual(self.player.commands[-1], ("set_property", "mute", True))
         self.assertTrue(self.player.props["mute"])
+        self.control.action("mpv-audio")
+        self.assertEqual(self.player.commands[-1], ("set_property", "mute", False))
+        self.assertFalse(self.player.props["mute"])
+
+    def test_state_includes_server_pid(self):
+        self.assertIsInstance(self.control.state()["pid"], int)
+
+    def test_start_rejects_banned_seed_without_spawning(self):
+        with mock.patch.object(musebox_radio.prefs, "load",
+                               return_value={"banned": ["blocked1"]}), \
+             mock.patch.object(musebox_radio.subprocess, "Popen") as popen:
+            result = self.control.start("blocked1")
+        self.assertFalse(result["ok"])
+        popen.assert_not_called()
 
     def test_queue_returns_upcoming_tracks(self):
         self.entries.append({"id": "next1", "title": "Next", "artist": "B"})

@@ -18,10 +18,11 @@ def app_page():
         return handle.read()
 
 
-ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio"}
+ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip", "ban", "stop", "seek", "browser-audio", "mpv-audio"}
 ART_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ART_CACHE = {}
 ART_LOCK = threading.Lock()
+ART_CACHE_LIMIT = 200
 STREAM_CHUNK = 512 * 1024
 
 
@@ -40,12 +41,12 @@ def fetch_art(video_id):
                 data = resp.read()
             if data and len(data) > 500:
                 with ART_LOCK:
+                    if len(ART_CACHE) >= ART_CACHE_LIMIT:
+                        ART_CACHE.pop(next(iter(ART_CACHE)), None)
                     ART_CACHE[video_id] = data
                 return data
         except Exception:
             continue
-    with ART_LOCK:
-        ART_CACHE[video_id] = None
     return None
 
 
@@ -57,18 +58,32 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code, body, ctype):
+        def _send(self, code, body, ctype, cache="no-store"):
             if isinstance(body, str):
                 body = body.encode("utf-8")
             try:
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", cache)
                 self.end_headers()
                 self.wfile.write(body)
             except OSError:
                 pass
+
+        def _request_allowed(self):
+            host = (self.headers.get("Host") or "").strip().lower()
+            port = self.server.server_port
+            hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            if not host or host not in hosts:
+                return False
+            origin = (self.headers.get("Origin") or "").strip().lower().rstrip("/")
+            if origin and origin not in {f"http://{h}" for h in hosts}:
+                return False
+            site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if site and site not in ("same-origin", "none"):
+                return False
+            return True
 
         def _proxy_stream(self, video_id):
             """Relay real audio to the browser so Chrome creates a media session."""
@@ -133,6 +148,10 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                         return int(crange.rsplit("/", 1)[1])
                     except ValueError:
                         return None
+                if response.status == 200:
+                    length = response.headers.get("Content-Length") or ""
+                    if length.isdigit():
+                        return int(length)
                 return None
 
             parsed = parse_range(self.headers.get("Range"))
@@ -238,29 +257,40 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                 # HTTP 403; relay in bounded chunks and re-resolve on 403.
                 pos = start
                 resp = upstream
-                while pos <= end:
-                    remaining = end - pos + 1
-                    got = 0
-                    while got < remaining:
-                        data = resp.read(min(64 * 1024, remaining - got))
-                        if not data:
-                            break
-                        self.wfile.write(data)
-                        got += len(data)
-                    pos += got
-                    if pos > end:
-                        break
-                    try:
-                        resp.close()
-                    except Exception:
-                        pass
-                    if got == 0:
-                        break
-                    resp = open_range(pos, min(pos + STREAM_CHUNK - 1, end))
                 try:
-                    resp.close()
-                except Exception:
-                    pass
+                    while pos <= end:
+                        remaining = end - pos + 1
+                        got = 0
+                        while got < remaining:
+                            data = resp.read(min(64 * 1024, remaining - got))
+                            if not data:
+                                break
+                            self.wfile.write(data)
+                            got += len(data)
+                        pos += got
+                        if pos > end:
+                            break
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+                        if got == 0:
+                            break
+                        resp = open_range(pos, min(pos + STREAM_CHUNK - 1, end))
+                        if resp.status != 206:
+                            break
+                        crange = resp.headers.get("Content-Range") or ""
+                        try:
+                            if int(crange.split()[1].split("-")[0]) != pos:
+                                break
+                        except Exception:
+                            break
+                finally:
+                    if resp is not None:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception:
@@ -273,6 +303,9 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                     pass
 
         def do_GET(self):
+            if not self._request_allowed():
+                self._send(403, "forbidden", "text/plain; charset=utf-8")
+                return
             split = urllib.parse.urlsplit(self.path)
             path = split.path
             params = urllib.parse.parse_qs(split.query)
@@ -307,7 +340,8 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                         video_id = video_id[:-4]
                     data = fetch_art(video_id)
                     if data:
-                        self._send(200, data, "image/jpeg")
+                        self._send(200, data, "image/jpeg",
+                                   cache="public, max-age=86400, immutable")
                     else:
                         self._send(404, "no artwork", "text/plain; charset=utf-8")
                 elif path.startswith("/action/"):
