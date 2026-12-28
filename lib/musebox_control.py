@@ -22,6 +22,7 @@ ACTIONS = {"toggle", "play", "pause", "next", "prev", "like", "dislike", "skip",
 ART_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 ART_CACHE = {}
 ART_LOCK = threading.Lock()
+STREAM_CHUNK = 512 * 1024
 
 
 def fetch_art(video_id):
@@ -81,68 +82,195 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
             if not url:
                 self._send(404, "no stream", "text/plain; charset=utf-8")
                 return
-            headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
-            rng = self.headers.get("Range")
-            if rng:
-                headers["Range"] = rng
+            current_url = url
 
-            def open_upstream(target):
-                req = urllib.request.Request(target, headers=headers)
-                return urllib.request.urlopen(req, timeout=25)
-
-            try:
-                upstream = open_upstream(url)
-            except urllib.error.HTTPError as exc:
-                if exc.code in (403, 410):
+            def open_range(cstart, cend):
+                nonlocal current_url
+                last_error = None
+                for attempt in range(3):
+                    headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*",
+                               "Range": f"bytes={cstart}-{cend}"}
                     try:
-                        fresh = resolver(video_id, force_fresh=True)
-                        fresh_url = fresh[0] if isinstance(fresh, tuple) else fresh
-                    except TypeError:
-                        fresh_url = None
-                    except Exception:
-                        fresh_url = None
-                    if fresh_url:
+                        req = urllib.request.Request(current_url, headers=headers)
+                        return urllib.request.urlopen(req, timeout=25)
+                    except urllib.error.HTTPError as exc:
+                        last_error = exc
+                        if exc.code not in (403, 410) or attempt == 2:
+                            raise
                         try:
-                            upstream = open_upstream(fresh_url)
-                        except urllib.error.HTTPError as exc2:
-                            self._send(exc2.code, "upstream error", "text/plain; charset=utf-8")
-                            return
+                            fresh = resolver(video_id, force_fresh=True)
+                            fresh_url = fresh[0] if isinstance(fresh, tuple) else fresh
                         except Exception:
-                            self._send(502, "upstream unreachable", "text/plain; charset=utf-8")
-                            return
-                    else:
-                        self._send(exc.code, "upstream error", "text/plain; charset=utf-8")
-                        return
-                else:
-                    self._send(exc.code, "upstream error", "text/plain; charset=utf-8")
+                            fresh_url = None
+                        if not fresh_url:
+                            raise
+                        current_url = fresh_url
+                raise last_error
+
+            def parse_range(value):
+                if not value or not value.startswith("bytes="):
+                    return None
+                spec = value[6:].split(",")[0].strip()
+                if "-" not in spec:
+                    return None
+                first, last = spec.split("-", 1)
+                first, last = first.strip(), last.strip()
+                try:
+                    if not first:
+                        return ("suffix", int(last)) if last else None
+                    start = int(first)
+                    end = int(last) if last else None
+                    if start < 0 or (end is not None and end < start):
+                        return None
+                    return ("range", start, end)
+                except ValueError:
+                    return None
+
+            def total_from(response):
+                crange = response.headers.get("Content-Range") or ""
+                if "/" in crange:
+                    try:
+                        return int(crange.rsplit("/", 1)[1])
+                    except ValueError:
+                        return None
+                return None
+
+            parsed = parse_range(self.headers.get("Range"))
+            has_range = parsed is not None
+            start, end = 0, None
+            if parsed and parsed[0] == "suffix":
+                try:
+                    probe = open_range(0, 0)
+                    total = total_from(probe)
+                    probe.close()
+                except Exception:
+                    self._send(502, "upstream unreachable", "text/plain; charset=utf-8")
                     return
+                if not total:
+                    self._send(416, "range not satisfiable", "text/plain; charset=utf-8")
+                    return
+                start = max(0, total - parsed[1])
+                end = total - 1
+            elif parsed:
+                start, end = parsed[1], parsed[2]
+
+            chunk_end = start + STREAM_CHUNK - 1
+            if end is not None:
+                chunk_end = min(chunk_end, end)
+            try:
+                upstream = open_range(start, chunk_end)
+            except urllib.error.HTTPError as exc:
+                self._send(exc.code, "upstream error", "text/plain; charset=utf-8")
+                return
             except Exception:
                 self._send(502, "upstream unreachable", "text/plain; charset=utf-8")
                 return
+
+            headers_sent = False
             try:
-                with upstream:
-                    self.send_response(upstream.status)
-                    self.send_header("Content-Type",
-                                     upstream.headers.get("Content-Type", "audio/webm"))
+                ctype = upstream.headers.get("Content-Type", "audio/webm")
+                if upstream.status == 200:
                     length = upstream.headers.get("Content-Length")
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
                     if length:
                         self.send_header("Content-Length", length)
-                    crange = upstream.headers.get("Content-Range")
-                    if crange:
-                        self.send_header("Content-Range", crange)
-                    self.send_header("Accept-Ranges",
-                                     upstream.headers.get("Accept-Ranges", "bytes"))
+                    self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Connection", "close")
                     self.end_headers()
                     self.close_connection = True
+                    headers_sent = True
                     while True:
-                        chunk = upstream.read(64 * 1024)
-                        if not chunk:
+                        data = upstream.read(64 * 1024)
+                        if not data:
                             break
-                        self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError, OSError):
+                        self.wfile.write(data)
+                    return
+
+                total = total_from(upstream)
+                if total is None:
+                    # Fallback: relay the bounded upstream response as-is.
+                    self.send_response(upstream.status)
+                    self.send_header("Content-Type", ctype)
+                    for name in ("Content-Length", "Content-Range"):
+                        value = upstream.headers.get(name)
+                        if value:
+                            self.send_header(name, value)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    headers_sent = True
+                    while True:
+                        data = upstream.read(64 * 1024)
+                        if not data:
+                            break
+                        self.wfile.write(data)
+                    return
+
+                if has_range:
+                    if end is None or end >= total:
+                        end = total - 1
+                    if start >= total or end < start:
+                        self._send(416, "range not satisfiable", "text/plain; charset=utf-8")
+                        return
+                    status = 206
+                else:
+                    start = 0
+                    end = total - 1
+                    status = 200
+
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(end - start + 1))
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                headers_sent = True
+
+                # googlevideo can answer open-ended/full or >~512KB ranges with
+                # HTTP 403; relay in bounded chunks and re-resolve on 403.
+                pos = start
+                resp = upstream
+                while pos <= end:
+                    remaining = end - pos + 1
+                    got = 0
+                    while got < remaining:
+                        data = resp.read(min(64 * 1024, remaining - got))
+                        if not data:
+                            break
+                        self.wfile.write(data)
+                        got += len(data)
+                    pos += got
+                    if pos > end:
+                        break
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+                    if got == 0:
+                        break
+                    resp = open_range(pos, min(pos + STREAM_CHUNK - 1, end))
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            except (BrokenPipeError, ConnectionResetError):
                 pass
+            except Exception:
+                if not headers_sent:
+                    self._send(502, "upstream unreachable", "text/plain; charset=utf-8")
+            finally:
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
 
         def do_GET(self):
             split = urllib.parse.urlsplit(self.path)

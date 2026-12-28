@@ -5,6 +5,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
@@ -122,6 +123,88 @@ class ControlServerTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class StreamProxyTests(unittest.TestCase):
+    def test_proxy_chunks_ranges_and_recovers_from_403(self):
+        payload = bytes(range(256)) * 4096  # 1 MiB
+        state = {"fresh": 0, "ranges": []}
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if "/stale/" in self.path:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                rng = self.headers.get("Range", "")
+                parts = rng[6:].split("-") if rng.startswith("bytes=") else []
+                if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                start, end = int(parts[0]), int(parts[1])
+                if start >= len(payload) or end - start + 1 > 512 * 1024:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, len(payload) - 1)
+                body = payload[start:end + 1]
+                state["ranges"].append((start, end))
+                self.send_response(206)
+                self.send_header("Content-Type", "audio/webm")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Range",
+                                 f"bytes {start}-{end}/{len(payload)}")
+                self.end_headers()
+                self.wfile.write(body)
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        upstream.daemon_threads = True
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+        def resolver(video_id, force_fresh=False):
+            if force_fresh:
+                state["fresh"] += 1
+                return (f"http://127.0.0.1:{upstream.server_port}/fresh/{video_id}", {})
+            return (f"http://127.0.0.1:{upstream.server_port}/stale/{video_id}", {})
+
+        server = musebox_control.start_server(object(), port=0, resolver=resolver)
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+
+            request = urllib.request.Request(base + "/stream/abc123",
+                                             headers={"Range": "bytes=0-"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.read(), payload)
+                total = response.headers["Content-Range"].rsplit("/", 1)[1]
+                self.assertEqual(int(total), len(payload))
+            self.assertGreaterEqual(state["fresh"], 1)
+            self.assertTrue(all(end - start + 1 <= 512 * 1024
+                                for start, end in state["ranges"]))
+
+            request = urllib.request.Request(base + "/stream/abc123",
+                                             headers={"Range": "bytes=100-199"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.headers["Content-Range"],
+                                 f"bytes 100-199/{len(payload)}")
+                self.assertEqual(response.read(), payload[100:200])
+
+            with urllib.request.urlopen(base + "/stream/abc123", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(), payload)
+        finally:
+            server.shutdown()
+            server.server_close()
+            upstream.shutdown()
+            upstream.server_close()
 
 
 class RadioControlTests(unittest.TestCase):
