@@ -844,16 +844,19 @@ class RadioControl:
                 return dict(self.entries[pos])
         return None
 
-    def _next_at(self, pos):
+    def _upcoming_at(self, pos, limit=8):
         if not isinstance(pos, int) or pos < 0:
-            return None
+            return []
         with self.entries_lock:
-            if pos + 1 < len(self.entries):
-                row = self.entries[pos + 1]
-                if row.get("id"):
-                    return {"id": row["id"], "title": row.get("title", ""),
-                            "artist": row.get("artist", "")}
-        return None
+            return [
+                {"id": row["id"], "title": row.get("title", ""), "artist": row.get("artist", "")}
+                for row in self.entries[pos + 1:pos + 1 + limit]
+                if row.get("id")
+            ]
+
+    def _next_at(self, pos):
+        upcoming = self._upcoming_at(pos, limit=1)
+        return upcoming[0] if upcoming else None
 
     def state(self):
         pos = self._pos()
@@ -863,6 +866,7 @@ class RadioControl:
                 if 0 <= pos < len(self.entries):
                     track = dict(self.entries[pos])
         track_id = track.get("id", "")
+        upcoming = self._upcoming_at(pos)
         data = prefs.load()
         meta = data.get("tracks", {}).get(track_id, {}) if track_id else {}
         return {
@@ -870,7 +874,8 @@ class RadioControl:
             "id": track_id,
             "title": track.get("title", "") or track_id,
             "artist": track.get("artist", ""),
-            "next": self._next_at(pos),
+            "next": upcoming[0] if upcoming else None,
+            "upcoming": upcoming,
             "position": self.player.query(self.player.sock, "time-pos") or 0.0,
             "duration": self.player.query(self.player.sock, "duration") or 0.0,
             "paused": bool(self.player.query(self.player.sock, "pause")),
@@ -973,8 +978,19 @@ class RadioControl:
                 current = self.current() or {}
                 current_id = current.get("id", "")
                 if current_id and current_id != from_id:
-                    return {"ok": True, "skipped": False}
+                    return {"ok": True, "skipped": False, "state": self.state()}
             self.player.command("playlist-next", "force")
+            if from_id:
+                # Wait briefly on the server (where timers aren't throttled) so
+                # the backgrounded browser immediately receives the next queue.
+                deadline = time.time() + 1.5
+                while time.time() < deadline:
+                    now = self.current() or {}
+                    now_id = now.get("id", "")
+                    if now_id and now_id != from_id:
+                        break
+                    time.sleep(0.05)
+                return {"ok": True, "skipped": True, "state": self.state()}
             return {"ok": True, "skipped": True}
         if name == "prev":
             self.player.command("playlist-prev", "force")

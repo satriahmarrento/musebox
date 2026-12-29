@@ -300,13 +300,27 @@ class RadioControlTests(unittest.TestCase):
     def test_queue_returns_upcoming_tracks(self):
         self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
         self.assertEqual(self.control.queue()["upcoming"][0]["id"], "next1")
-        self.assertEqual(self.control.state()["next"]["id"], "next1")
+        state = self.control.state()
+        self.assertEqual(state["next"]["id"], "next1")
+        self.assertEqual([r["id"] for r in state["upcoming"]], ["next1"])
 
     def test_next_with_from_id_avoids_double_skip(self):
         self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
-        self.assertEqual(self.control.action("next", "other")["skipped"], False)
+        res = self.control.action("next", "other")
+        self.assertEqual(res["skipped"], False)
+        self.assertIn("state", res)
         self.assertEqual(self.player.commands, [])
-        self.assertEqual(self.control.action("next", "abc")["skipped"], True)
+        self.player.props["playlist-pos"] = 0
+        orig_command = self.player.command
+        def advance(*args):
+            ok = orig_command(*args)
+            if args == ("playlist-next", "force"):
+                self.player.props["playlist-pos"] = 1
+            return ok
+        self.player.command = advance
+        res = self.control.action("next", "abc")
+        self.assertEqual(res["skipped"], True)
+        self.assertEqual(res["state"]["id"], "next1")
         self.assertEqual(self.player.commands[-1], ("playlist-next", "force"))
 
     def test_queue_is_empty_while_mpv_is_idle(self):

@@ -597,7 +597,7 @@ const AUDIO_KEY = "musebox:audio-ready";
 const S = {
   data: null, state: null, audioReady: false, audioTrackId: "", mediaTrackId: "",
   audioLoadToken: 0, seeking: false, lastSeek: null, lastAudioToast: 0,
-  endedFor: "", queueFor: "", queueSig: "", nextTrack: null, advancingTo: null,
+  endedFor: "", queueFor: "", queueSig: "", nextTrack: null, queue: [], advancingTo: null,
   stopped: false, stoppedPid: null, starting: null, startSeq: 0, startTimer: null,
   stateSeq: 0, homeSeq: 0, homeAt: 0, queueSeq: 0, serverPid: null,
   searchSeq: 0, searchQuery: "", searchedQuery: "",
@@ -950,7 +950,7 @@ async function startStation(row) {
     if (s && s.id === target && s.pid !== prevPid) {
       clearInterval(timer); S.startTimer = null; S.starting = null; syncPlayingIndicators();
       S.serverPid = s.pid; S.stopped = false; S.stoppedPid = null;
-      S.audioTrackId = ""; S.endedFor = ""; S.nextTrack = null; S.advancingTo = null;
+      S.audioTrackId = ""; S.endedFor = ""; S.nextTrack = null; S.queue = []; S.advancingTo = null;
       S.mediaTrackId = ""; S.queueFor = ""; S.queueSig = "";
       if (S.audioReady) { try { await fetch("/action/browser-audio", { cache: "no-store" }); } catch (e) {} }
       go("player");
@@ -969,6 +969,7 @@ function failBrowserAudio(showToast) {
   S.audioReady = false;
   S.audioTrackId = "";
   S.nextTrack = null;
+  S.queue = [];
   S.advancingTo = null;
   S.seeking = false;
   S.audioLoadToken++;
@@ -1154,9 +1155,25 @@ async function refreshState() {
     return;
   }
   if (seq !== S.stateSeq) return;
+  applyState(s);
+}
+function syncQueueFromState(s) {
+  if (Array.isArray(s.upcoming)) {
+    S.queue = s.upcoming.filter((row) => row && row.id);
+    S.nextTrack = S.queue.length ? S.queue[0] : null;
+  } else if (s.next && s.next.id) {
+    S.nextTrack = s.next;
+    if (!S.queue.length || S.queue[0].id !== s.next.id) S.queue = [s.next];
+  } else if (s.next === null) {
+    S.nextTrack = null;
+    S.queue = [];
+  }
+}
+function applyState(s) {
+  if (!s) return;
   document.body.classList.remove("is-offline");
   if (S.stopped) {
-    if (!s || !s.id) return;
+    if (!s.id) return;
     if (S.stoppedPid && s.pid === S.stoppedPid) return;
     S.stopped = false; S.stoppedPid = null;
     if (!S.audioReady) {
@@ -1166,16 +1183,22 @@ async function refreshState() {
   }
   if (S.advancingTo) {
     if (s.id === S.advancingTo.from && Date.now() - S.advancingTo.at < 5000) {
-      // Ignore stale backend state while mpv catches up to the track we
-      // already started synchronously on the locked-screen ended event.
+      // Keep any fresh upcoming tracks after the one we just jumped to even
+      // while mpv's playlist-pos is still catching up.
+      if (Array.isArray(s.upcoming)) {
+        const idx = s.upcoming.findIndex((row) => row && row.id === S.advancingTo.id);
+        if (idx >= 0) {
+          S.queue = s.upcoming.slice(idx + 1).filter((row) => row && row.id);
+          S.nextTrack = S.queue.length ? S.queue[0] : null;
+        }
+      }
       return;
     }
     S.advancingTo = null;
   }
   if (S.state && S.state.id !== s.id) S.seeking = false;
   S.state = s;
-  if (s.next && s.next.id) S.nextTrack = s.next;
-  else if (s.next === null) S.nextTrack = null;
+  syncQueueFromState(s);
   if (S.lastSeek && (s.id !== S.lastSeek.id || Math.abs((Number(s.position) || 0) - S.lastSeek.target) < 2)) {
     S.lastSeek = null;
   }
@@ -1255,7 +1278,7 @@ async function act(name, value) {
       S.stopped = true; S.audioReady = false; S.seeking = false;
       S.state = null; S.serverPid = null; S.endedFor = ""; S.mediaTrackId = "";
       S.queueFor = ""; S.queueSig = ""; S.dockArtId = ""; S.lastSeek = null;
-      S.nextTrack = null; S.advancingTo = null;
+      S.nextTrack = null; S.queue = []; S.advancingTo = null;
       S.audioLoadToken++;
       audio.pause(); audio.removeAttribute("src"); audio.load(); S.audioTrackId = "";
       renderProgress(0, 0);
@@ -1286,7 +1309,8 @@ async function loadQueue() {
     const q = await api("/queue-data");
     if (seq !== S.queueSeq) return;
     const rows = q.upcoming || [];
-    if (rows.length && rows[0] && rows[0].id) S.nextTrack = rows[0];
+    S.queue = rows.filter((row) => row && row.id);
+    S.nextTrack = S.queue.length ? S.queue[0] : null;
     S.queueFor = S.state && S.state.id || "";
     const sig = rows.map((row) => row.id).join(",");
     if (sig === S.queueSig && $("p-queue").childElementCount) return;
@@ -1317,17 +1341,27 @@ audio.addEventListener("timeupdate", () => {
 audio.addEventListener("ended", () => {
   const endedId = S.audioTrackId;
   const paused = Boolean(S.state && S.state.paused);
-  const next = S.nextTrack && S.nextTrack.id && S.nextTrack.id !== endedId ? S.nextTrack : null;
+  // Shift past any duplicate of endedId so we keep the rest of the queue in
+  // memory even if the browser throttles timers while another app is open.
+  const remaining = S.queue.filter((row) => row && row.id && row.id !== endedId);
+  const next = remaining.length
+    ? remaining[0]
+    : (S.nextTrack && S.nextTrack.id && S.nextTrack.id !== endedId ? S.nextTrack : null);
   if (S.audioReady && !paused && next) {
     // Advance synchronously inside ended (like YouTube Music) so mobile
     // browsers never drop audio focus or freeze on a throttled timer.
-    S.nextTrack = null;
+    S.queue = remaining.slice(1);
+    S.nextTrack = S.queue.length ? S.queue[0] : null;
     S.endedFor = "";
     S.seeking = false;
     S.lastSeek = null;
     S.advancingTo = { id: next.id, from: endedId, at: Date.now() };
     S.audioTrackId = next.id;
     S.mediaTrackId = next.id;
+    S.state = Object.assign({}, S.state || {}, {
+      id: next.id, title: next.title || next.id, artist: next.artist || "",
+      position: 0, duration: 0, paused: false
+    });
     S.audioLoadToken++;
     audio.src = "/stream/" + encodeURIComponent(next.id);
     playAudio();
@@ -1345,8 +1379,11 @@ audio.addEventListener("ended", () => {
     updateArtwork(next.id);
     const docTitle = next.title ? next.title + " · musebox" : "musebox";
     if (document.title !== docTitle) document.title = docTitle;
-    fetch("/action/next?id=" + encodeURIComponent(endedId), { cache: "no-store" })
-      .then(() => refreshState())
+    api("/action/next?id=" + encodeURIComponent(endedId))
+      .then((res) => {
+        if (res && res.state) applyState(res.state);
+        else refreshState();
+      })
       .catch(() => refreshState());
     return;
   }
