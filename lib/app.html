@@ -594,8 +594,14 @@ const $ = (id) => document.getElementById(id);
 const audio = $("audio");
 const ms = "mediaSession" in navigator ? navigator.mediaSession : null;
 const AUDIO_KEY = "musebox:audio-ready";
+const LEADER_KEY = "musebox:leader";
+const LEADER_TTL = 4500;
+const TAB_ID = Math.random().toString(36).slice(2) + "-" + Date.now().toString(36);
+const bc = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("musebox") : null;
 const S = {
-  data: null, state: null, audioReady: false, audioTrackId: "", mediaTrackId: "",
+  data: null, state: null, audioReady: false, isLeader: false, otherLeader: false,
+  browserOnly: false, audioTrackId: "", mediaTrackId: "", lastSyncAt: 0,
+  retryFor: "", retryTimer: null,
   audioLoadToken: 0, seeking: false, lastSeek: null, lastAudioToast: 0,
   endedFor: "", queueFor: "", queueSig: "", nextTrack: null, queue: [], advancingTo: null,
   stopped: false, stoppedPid: null, starting: null, startSeq: 0, startTimer: null,
@@ -604,6 +610,118 @@ const S = {
   lastMainView: "home", listFrom: "", playerFrom: "",
   lastArtId: "", dockArtId: "", toastTimer: null, stopTimer: null
 };
+function readLeader() {
+  try {
+    const raw = localStorage.getItem(LEADER_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    return obj && obj.tabId && typeof obj.at === "number" ? obj : null;
+  } catch (e) { return null; }
+}
+function isOtherLeaderAlive() {
+  const cur = readLeader();
+  return Boolean(cur && cur.tabId !== TAB_ID && Date.now() - cur.at < LEADER_TTL);
+}
+function writeLeader() {
+  try { localStorage.setItem(LEADER_KEY, JSON.stringify({ tabId: TAB_ID, at: Date.now() })); } catch (e) {}
+}
+function clearLeaderIfMine() {
+  const cur = readLeader();
+  if (cur && cur.tabId === TAB_ID) {
+    try { localStorage.removeItem(LEADER_KEY); } catch (e) {}
+  }
+}
+function broadcast(msg) {
+  if (!bc) return;
+  try { bc.postMessage(Object.assign({ from: TAB_ID }, msg)); } catch (e) {}
+}
+function updateGateCopy() {
+  const strong = $("gate").querySelector("strong");
+  const small = $("gate").querySelector("small");
+  const arm = $("dock-arm");
+  if (S.otherLeader && !S.isLeader) {
+    if (strong) strong.textContent = "Diputar di tab lain";
+    if (small) small.textContent = "Ketuk untuk memindahkan pemutaran audio ke tab ini";
+    if (arm) arm.textContent = "Tab ini";
+  } else {
+    if (strong) strong.textContent = "Putar di browser";
+    if (small) small.textContent = "Sekali tap untuk memutar audio di halaman ini dan mengaktifkan kontrol notifikasi Chrome";
+    if (arm) arm.textContent = "Browser";
+  }
+}
+function yieldLeadership(showNotice) {
+  if (!S.isLeader && !S.audioReady) return;
+  S.isLeader = false;
+  S.audioReady = false;
+  S.audioTrackId = "";
+  S.seeking = false;
+  S.audioLoadToken++;
+  clearTimeout(S.retryTimer); S.retryTimer = null;
+  try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (e) {}
+  if (ms) { try { ms.playbackState = "none"; } catch (e) {} }
+  clearLeaderIfMine();
+  try { sessionStorage.removeItem(AUDIO_KEY); } catch (e) {}
+  S.otherLeader = isOtherLeaderAlive();
+  updateGateCopy();
+  $("gate").classList.remove("hidden");
+  $("dock-arm").classList.remove("hidden");
+  if (showNotice) toast("Audio dipindahkan ke tab lain");
+}
+function claimLeadership() {
+  writeLeader();
+  S.isLeader = true;
+  S.otherLeader = false;
+  broadcast({ type: "claim-leader" });
+}
+function reportAudioSync(force) {
+  if (!S.isLeader || !S.audioReady || !S.state || !S.state.id) return;
+  if (S.state.id !== S.audioTrackId) return;
+  const now = Date.now();
+  if (!force && now - S.lastSyncAt < 2000) return;
+  S.lastSyncAt = now;
+  const position = audio.readyState >= 1 && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (Number(S.state.duration) || 0);
+  const paused = Boolean(S.state.paused);
+  const params = new URLSearchParams({
+    id: S.state.id,
+    position: position.toFixed(2),
+    duration: duration.toFixed(2),
+    paused: paused ? "1" : "0"
+  });
+  fetch("/action/sync?" + params.toString(), { cache: "no-store" }).catch(() => {});
+  broadcast({ type: "state", state: Object.assign({}, S.state, { position, duration, paused }) });
+}
+if (bc) {
+  bc.addEventListener("message", (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.from === TAB_ID) return;
+    if (msg.type === "claim-leader") {
+      if (S.isLeader || S.audioReady) yieldLeadership(true);
+      else {
+        S.otherLeader = true;
+        updateGateCopy();
+        $("gate").classList.remove("hidden");
+        $("dock-arm").classList.remove("hidden");
+      }
+    } else if (msg.type === "leader-released") {
+      S.otherLeader = isOtherLeaderAlive();
+      updateGateCopy();
+    } else if (msg.type === "state" && msg.state && !S.isLeader) {
+      S.otherLeader = true;
+      updateGateCopy();
+      applyState(msg.state);
+    } else if (msg.type === "stopped") {
+      if (S.isLeader) yieldLeadership(false);
+      applyState({ id: "", title: "", artist: "", paused: true, position: 0, duration: 0, upcoming: [] });
+    } else if (msg.type === "cmd" && S.isLeader) {
+      if (msg.name === "refresh") refreshState();
+      else if (msg.name === "seek" && typeof msg.target === "number" && audio.readyState >= 1) {
+        try { audio.currentTime = msg.target; } catch (e) {}
+        reportAudioSync(true);
+      }
+    }
+  });
+}
 
 function fmt(sec) { sec = Math.max(0, Math.floor(Number(sec) || 0)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
 function artwork(id) { return "/art/" + encodeURIComponent(id) + ".jpg"; }
@@ -967,40 +1085,50 @@ async function startStation(row) {
 function failBrowserAudio(showToast) {
   const hadAudio = S.audioReady;
   S.audioReady = false;
+  S.isLeader = false;
   S.audioTrackId = "";
   S.nextTrack = null;
   S.queue = [];
   S.advancingTo = null;
   S.seeking = false;
   S.audioLoadToken++;
+  clearTimeout(S.retryTimer); S.retryTimer = null;
+  clearLeaderIfMine();
   try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (e) {}
   if (ms) ms.playbackState = "paused";
+  updateGateCopy();
   $("gate").classList.remove("hidden");
   $("dock-arm").classList.remove("hidden");
   try { sessionStorage.removeItem(AUDIO_KEY); } catch (e) {}
-  if (hadAudio) fetch("/action/mpv-audio", { cache: "no-store" }).catch(() => {});
-  if (showToast) toast("Audio browser gagal — kembali ke pemutar lokal");
+  if (hadAudio && !S.browserOnly) fetch("/action/mpv-audio", { cache: "no-store" }).catch(() => {});
+  if (showToast && !S.browserOnly) toast("Audio browser gagal — kembali ke pemutar lokal");
 }
 function playAudio() {
-  if (!S.audioReady) return;
+  if (!S.audioReady || !S.isLeader) return;
   const promise = audio.play();
   if (!promise || !promise.catch) return;
   promise.catch((err) => {
     if (!err || err.name === "AbortError") return;
+    if (err.name === "NotAllowedError") {
+      failBrowserAudio(false);
+      return;
+    }
     const now = Date.now();
     if (now - S.lastAudioToast > 3000) {
       S.lastAudioToast = now;
-      if (err.name !== "NotAllowedError") toast("Gagal memutar audio di browser");
+      toast("Gagal memutar audio di browser");
     }
-    failBrowserAudio(false);
+    if (!S.browserOnly) failBrowserAudio(false);
   });
 }
 function syncAudio(s, forceSeek) {
-  if (!S.audioReady || !s || !s.id) return;
+  if (!S.audioReady || !S.isLeader || !s || !s.id) return;
   const paused = Boolean(s.paused);
   if (s.id !== S.audioTrackId) {
     S.audioTrackId = s.id;
     S.endedFor = "";
+    S.retryFor = "";
+    clearTimeout(S.retryTimer); S.retryTimer = null;
     const seekTo = S.lastSeek && S.lastSeek.id === s.id
       ? S.lastSeek.target : Number(s.position) || 0;
     const wantPlay = !paused;
@@ -1028,20 +1156,27 @@ function syncAudio(s, forceSeek) {
   if (paused) { if (!audio.paused) audio.pause(); }
   else {
     if (audio.paused) playAudio();
-    const pos = Number(s.position) || 0;
-    if (audio.duration && Math.abs(audio.currentTime - pos) > 3) {
-      try { audio.currentTime = Math.min(pos, Math.max(0, audio.duration - 0.2)); } catch (e) {}
+    // Leader browser tab is the authoritative clock; only yank currentTime
+    // when an external seek or mpv fallback explicitly forces it.
+    if (!S.browserOnly && forceSeek) {
+      const pos = Number(s.position) || 0;
+      if (audio.duration && Math.abs(audio.currentTime - pos) > 3) {
+        try { audio.currentTime = Math.min(pos, Math.max(0, audio.duration - 0.2)); } catch (e) {}
+      }
     }
   }
 }
 async function enableBrowserAudio() {
-  if (S.audioReady) return;
+  if (S.audioReady && S.isLeader) return;
   if (S.stopped) { toast("Radio belum berjalan"); return; }
   const s = S.state || await api("/state").catch(() => null);
   if (!s || !s.id) { toast("Belum ada lagu yang diputar"); return; }
-  // Start the mute request and the media load in the tap gesture; awaiting a
-  // network round-trip before play() loses user activation on stricter browsers.
-  const muteRequest = fetch("/action/browser-audio", { cache: "no-store" }).catch(() => null);
+  // Claim leadership immediately inside the user gesture so any other open
+  // tab yields audio and this tab acquires autoplay activation cleanly.
+  claimLeadership();
+  const muteRequest = S.browserOnly
+    ? Promise.resolve({ ok: true })
+    : fetch("/action/browser-audio", { cache: "no-store" }).catch(() => null);
   S.audioReady = true;
   try { sessionStorage.setItem(AUDIO_KEY, "1"); } catch (e) {}
   $("gate").classList.add("hidden");
@@ -1050,14 +1185,20 @@ async function enableBrowserAudio() {
   if (!s.paused) playAudio();
   const response = await muteRequest;
   if (!response || !response.ok) failBrowserAudio(true);
-  else refreshState();
+  else { reportAudioSync(true); refreshState(); }
 }
 async function restoreBrowserAudio() {
   let wanted = false;
   try { wanted = sessionStorage.getItem(AUDIO_KEY) === "1"; } catch (e) {}
   if (!wanted || S.audioReady || S.stopped) return;
+  if (isOtherLeaderAlive()) {
+    S.otherLeader = true;
+    updateGateCopy();
+    return;
+  }
   const s = S.state || await api("/state").catch(() => null);
   if (!s || !s.id) return;
+  claimLeadership();
   S.audioReady = true;
   $("gate").classList.add("hidden");
   $("dock-arm").classList.add("hidden");
@@ -1123,8 +1264,10 @@ async function seekToSeconds(target) {
   try {
     const j = await api("/action/seek?position=" + encodeURIComponent(target.toFixed(3)));
     if (!j || j.ok === false) toast((j && j.message) || "Gagal memindahkan posisi");
+    else broadcast({ type: "cmd", name: "seek", target });
   } catch (e) { toast("Koneksi terputus"); }
   S.seeking = false;
+  reportAudioSync(true);
   refreshState();
 }
 function updateArtwork(id) {
@@ -1172,6 +1315,9 @@ function syncQueueFromState(s) {
 function applyState(s) {
   if (!s) return;
   document.body.classList.remove("is-offline");
+  if (typeof s.browser_only === "boolean") S.browserOnly = s.browser_only;
+  S.otherLeader = !S.isLeader && isOtherLeaderAlive();
+  updateGateCopy();
   if (S.stopped) {
     if (!s.id) return;
     if (S.stoppedPid && s.pid === S.stoppedPid) return;
@@ -1204,7 +1350,7 @@ function applyState(s) {
   }
   if (s.pid && s.pid !== S.serverPid) {
     S.serverPid = s.pid;
-    if (S.audioReady) fetch("/action/browser-audio", { cache: "no-store" }).catch(() => {});
+    if (S.audioReady && S.isLeader && !S.browserOnly) fetch("/action/browser-audio", { cache: "no-store" }).catch(() => {});
   }
   const paused = Boolean(s.paused);
   setText($("status"), paused ? "Dijeda" : (s.id ? "Memutar" : "Siap"));
@@ -1275,7 +1421,9 @@ async function act(name, value) {
     if (j && j.message) toast(j.message);
     if (name === "stop" && j && j.ok !== false) {
       S.stoppedPid = (S.state && S.state.pid) || S.serverPid || null;
-      S.stopped = true; S.audioReady = false; S.seeking = false;
+      S.stopped = true; S.audioReady = false; S.isLeader = false; S.seeking = false;
+      clearLeaderIfMine();
+      broadcast({ type: "stopped" });
       S.state = null; S.serverPid = null; S.endedFor = ""; S.mediaTrackId = "";
       S.queueFor = ""; S.queueSig = ""; S.dockArtId = ""; S.lastSeek = null;
       S.nextTrack = null; S.queue = []; S.advancingTo = null;
@@ -1300,6 +1448,9 @@ async function act(name, value) {
       return;
     }
     if (["like", "dislike", "ban", "skip", "unlike", "undislike", "unskip", "unban"].includes(name)) loadHome();
+    if (["toggle", "play", "pause", "next", "prev", "ban", "skip"].includes(name)) {
+      broadcast({ type: "cmd", name: "refresh" });
+    }
     await refreshState();
   } catch (e) { toast("Koneksi terputus"); }
 }
@@ -1333,26 +1484,26 @@ if (ms) {
   bind("seekforward", (details) => seekToSeconds(currentPosition() + ((details && details.seekOffset) || 10)));
 }
 audio.addEventListener("timeupdate", () => {
-  if (!S.audioReady || S.seeking || !S.state || !S.state.id || S.state.id !== S.audioTrackId) return;
+  if (!S.audioReady || !S.isLeader) return;
+  if (Date.now() - S.lastSyncAt >= 1500) writeLeader();
+  if (S.seeking || !S.state || !S.state.id || S.state.id !== S.audioTrackId) return;
   const duration = currentDuration();
-  if (!(duration > 0)) return;
-  renderProgress(Math.min(audio.currentTime, duration), duration);
+  if (duration > 0) renderProgress(Math.min(audio.currentTime, duration), duration);
+  reportAudioSync(false);
 });
-audio.addEventListener("ended", () => {
-  const endedId = S.audioTrackId;
-  const paused = Boolean(S.state && S.state.paused);
-  // Shift past any duplicate of endedId so we keep the rest of the queue in
-  // memory even if the browser throttles timers while another app is open.
+function advanceFromEnded(endedId) {
   const remaining = S.queue.filter((row) => row && row.id && row.id !== endedId);
   const next = remaining.length
     ? remaining[0]
     : (S.nextTrack && S.nextTrack.id && S.nextTrack.id !== endedId ? S.nextTrack : null);
-  if (S.audioReady && !paused && next) {
+  if (S.audioReady && S.isLeader && !(S.state && S.state.paused) && next) {
     // Advance synchronously inside ended (like YouTube Music) so mobile
     // browsers never drop audio focus or freeze on a throttled timer.
     S.queue = remaining.slice(1);
     S.nextTrack = S.queue.length ? S.queue[0] : null;
     S.endedFor = "";
+    S.retryFor = "";
+    clearTimeout(S.retryTimer); S.retryTimer = null;
     S.seeking = false;
     S.lastSeek = null;
     S.advancingTo = { id: next.id, from: endedId, at: Date.now() };
@@ -1379,19 +1530,44 @@ audio.addEventListener("ended", () => {
     updateArtwork(next.id);
     const docTitle = next.title ? next.title + " · musebox" : "musebox";
     if (document.title !== docTitle) document.title = docTitle;
+    broadcast({ type: "state", state: Object.assign({}, S.state, { upcoming: S.queue }) });
     api("/action/next?id=" + encodeURIComponent(endedId))
       .then((res) => {
         if (res && res.state) applyState(res.state);
         else refreshState();
       })
       .catch(() => refreshState());
-    return;
+    return true;
   }
+  return false;
+}
+audio.addEventListener("ended", () => {
+  if (!S.isLeader || !S.audioReady) return;
+  const endedId = S.audioTrackId;
+  if (advanceFromEnded(endedId)) return;
   S.endedFor = endedId;
   refreshState();
 });
 audio.addEventListener("error", () => {
-  if (!S.audioReady || !audio.getAttribute("src")) return;
+  if (!S.audioReady || !S.isLeader || !audio.getAttribute("src")) return;
+  const failedId = S.audioTrackId;
+  if (S.browserOnly) {
+    // In browser-only mode there is no mpv to fall back to: retry once,
+    // then skip cleanly to the next queued track so playback stays alive.
+    clearTimeout(S.retryTimer);
+    if (S.retryFor !== failedId) {
+      S.retryFor = failedId;
+      S.retryTimer = setTimeout(() => {
+        if (!S.isLeader || !S.audioReady || S.audioTrackId !== failedId) return;
+        audio.src = "/stream/" + encodeURIComponent(failedId) + "?r=" + Date.now();
+        playAudio();
+      }, 800);
+      return;
+    }
+    toast("Lagu gagal dimuat — lanjut berikutnya");
+    if (!advanceFromEnded(failedId)) refreshState();
+    return;
+  }
   const now = Date.now();
   if (now - S.lastAudioToast > 3000) {
     S.lastAudioToast = now;
@@ -1512,13 +1688,22 @@ document.addEventListener("visibilitychange", () => {
     restoreBrowserAudio();
   }
 });
+window.addEventListener("pagehide", () => {
+  if (S.isLeader) {
+    clearLeaderIfMine();
+    broadcast({ type: "leader-released" });
+  }
+});
 window.addEventListener("pageshow", () => { refreshState(); restoreBrowserAudio(); });
 
 if (location.pathname === "/player" && !location.hash) history.replaceState(null, "", "/#player");
 applyRoute();
 syncControlStates();
 refreshState().then(() => restoreBrowserAudio());
-setInterval(refreshState, 1000);
+setInterval(() => {
+  if (S.isLeader && S.audioReady) writeLeader();
+  refreshState();
+}, 1000);
 setInterval(() => { if (!$("view-player").hidden) loadQueue(); }, 4000);
 </script>
 </body>

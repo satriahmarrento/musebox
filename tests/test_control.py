@@ -111,8 +111,14 @@ class ControlServerTests(unittest.TestCase):
             self.assertEqual(result["ok"], True)
             result = json.loads(urllib.request.urlopen(base + "/action/next?id=abc123").read())
             self.assertEqual(result["ok"], True)
-            self.assertEqual(controller.calls,
+            result = json.loads(urllib.request.urlopen(
+                base + "/action/sync?id=abc123&position=12.5&duration=180&paused=0"
+            ).read())
+            self.assertEqual(result["ok"], True)
+            self.assertEqual(controller.calls[:5],
                              ["start:abc123", "next", "seek:42.5", "unlike:abc123", "next:abc123"])
+            self.assertEqual(controller.calls[5],
+                             "sync:{'id': 'abc123', 'position': '12.5', 'duration': '180', 'paused': '0'}")
 
             with mock.patch.object(musebox_control, "fetch_art", return_value=b"\xff\xd8jpeg"):
                 with urllib.request.urlopen(base + "/art/abc123.jpg") as art:
@@ -373,6 +379,54 @@ class RadioControlTests(unittest.TestCase):
              mock.patch.object(musebox_radio.prefs, "remove_event",
                                return_value=False):
             self.assertFalse(self.control.action("unban", "abc")["ok"])
+
+
+class BrowserPlayerTests(unittest.TestCase):
+    def test_browser_player_lifecycle_and_sync(self):
+        player = musebox_radio.BrowserPlayer()
+        entries = [{"id": "t1", "title": "One", "artist": "A"}]
+        control = musebox_radio.RadioControl(player, entries, threading.Lock())
+        self.assertIsNone(player.proc.poll())
+        self.assertTrue(player.play("http://127.0.0.1/stream/t1", "One"))
+        self.assertTrue(player.append("http://127.0.0.1/stream/t2", "Two"))
+        entries.append({"id": "t2", "title": "Two", "artist": "B"})
+        self.assertTrue(player.append("http://127.0.0.1/stream/t3", "Three"))
+        entries.append({"id": "t3", "title": "Three", "artist": "C"})
+
+        state = control.state()
+        self.assertTrue(state["browser_only"])
+        self.assertEqual(state["id"], "t1")
+        self.assertEqual([r["id"] for r in state["upcoming"]], ["t2", "t3"])
+
+        # Sync updates matching track, ignores stale track IDs.
+        res = control.action("sync", {"id": "t1", "position": "45.5", "duration": "200", "paused": "0"})
+        self.assertTrue(res["applied"])
+        res = control.action("sync", {"id": "stale", "position": "99", "duration": "200", "paused": "1"})
+        self.assertFalse(res["applied"])
+        state = control.state()
+        self.assertEqual(state["position"], 45.5)
+        self.assertEqual(state["duration"], 200.0)
+        self.assertFalse(state["paused"])
+
+        # Next advances synchronously without waiting or double-skipping.
+        res = control.action("next", "t1")
+        self.assertTrue(res["skipped"])
+        self.assertEqual(res["state"]["id"], "t2")
+        self.assertEqual(res["state"]["position"], 0.0)
+        self.assertEqual([r["id"] for r in res["state"]["upcoming"]], ["t3"])
+        res = control.action("next", "t1")
+        self.assertFalse(res["skipped"])
+        self.assertEqual(res["state"]["id"], "t2")
+
+        # Remove adjusts playlist count/pos, quit ends wait().
+        player.command("playlist-remove", 2)
+        entries.pop(2)
+        self.assertEqual(player.query(None, "playlist-count"), 2)
+        player.command("playlist-prev")
+        self.assertEqual(control.state()["id"], "t1")
+        player.command("quit")
+        self.assertEqual(player.proc.poll(), 0)
+        self.assertEqual(player.wait(), 0)
 
 
 if __name__ == "__main__":

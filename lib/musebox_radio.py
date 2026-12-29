@@ -820,11 +820,137 @@ def collection_rows(kind, limit=None, data=None):
     return rows[:limit] if limit else rows
 
 
+class _BrowserProc:
+    """Minimal process-like handle for BrowserPlayer."""
+    def __init__(self, done):
+        self._done = done
+
+    def poll(self):
+        return 0 if self._done.is_set() else None
+
+
+class BrowserPlayer:
+    """Lightweight in-memory playlist/clock for browser-only playback (no mpv)."""
+    browser_only = True
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sock = None
+        self._done = threading.Event()
+        self.proc = _BrowserProc(self._done)
+        self.pos = -1
+        self.count = 0
+        self.paused = False
+        self.position = 0.0
+        self.duration = 0.0
+
+    def query(self, sock, prop):
+        with self.lock:
+            if prop == "playlist-pos":
+                return self.pos
+            if prop == "playlist-count":
+                return self.count
+            if prop == "time-pos":
+                return self.position
+            if prop == "duration":
+                return self.duration
+            if prop == "pause":
+                return self.paused
+        return None
+
+    def command(self, *args):
+        if not args:
+            return False
+        cmd = args[0]
+        with self.lock:
+            if cmd == "cycle" and len(args) > 1 and args[1] == "pause":
+                self.paused = not self.paused
+                return True
+            if cmd == "set_property" and len(args) > 2:
+                prop, val = args[1], args[2]
+                if prop == "pause":
+                    self.paused = bool(val)
+                return True
+            if cmd == "seek" and len(args) > 1:
+                try:
+                    target = float(args[1])
+                except (TypeError, ValueError):
+                    return False
+                if math.isfinite(target):
+                    self.position = max(0.0, target)
+                return True
+            if cmd == "playlist-next":
+                if self.pos + 1 < self.count:
+                    self.pos += 1
+                    self.position = 0.0
+                    self.duration = 0.0
+                    self.paused = False
+                return True
+            if cmd == "playlist-prev":
+                if self.pos > 0:
+                    self.pos -= 1
+                    self.position = 0.0
+                    self.duration = 0.0
+                    self.paused = False
+                return True
+            if cmd == "playlist-remove" and len(args) > 1:
+                try:
+                    idx = int(args[1])
+                except (TypeError, ValueError):
+                    return False
+                if 0 <= idx < self.count:
+                    self.count -= 1
+                    if idx < self.pos:
+                        self.pos -= 1
+                    elif idx == self.pos:
+                        self.position = 0.0
+                        self.duration = 0.0
+                        if self.pos >= self.count:
+                            self.pos = self.count - 1
+                return True
+            if cmd == "quit":
+                self._done.set()
+                return True
+        return True
+
+    def sync(self, position=None, duration=None, paused=None):
+        with self.lock:
+            if position is not None and math.isfinite(position) and position >= 0:
+                self.position = float(position)
+            if duration is not None and math.isfinite(duration) and duration > 0:
+                self.duration = float(duration)
+            if paused is not None:
+                self.paused = bool(paused)
+
+    def play(self, url, label):
+        with self.lock:
+            self.pos = 0
+            self.count = 1
+            self.position = 0.0
+            self.duration = 0.0
+            self.paused = False
+        return True
+
+    def append(self, url, label):
+        with self.lock:
+            self.count += 1
+            if self.pos < 0:
+                self.pos = 0
+        return True
+
+    def wait(self):
+        self._done.wait()
+        return 0
+
+    def terminate(self):
+        self._done.set()
+
+
 class RadioControl:
-    """Adapter between the phone web remote and the active mpv playlist."""
+    """Adapter between the phone web remote and the active player/playlist."""
     ACTIONS = ("toggle", "play", "pause", "next", "prev", "like", "dislike", "skip",
                "ban", "unlike", "undislike", "unskip", "unban", "stop", "seek",
-               "browser-audio", "mpv-audio")
+               "browser-audio", "mpv-audio", "sync")
 
     def __init__(self, player, entries, entries_lock):
         self.player = player
@@ -871,6 +997,7 @@ class RadioControl:
         meta = data.get("tracks", {}).get(track_id, {}) if track_id else {}
         return {
             "pid": os.getpid(),
+            "browser_only": bool(getattr(self.player, "browser_only", False)),
             "id": track_id,
             "title": track.get("title", "") or track_id,
             "artist": track.get("artist", ""),
@@ -945,6 +1072,34 @@ class RadioControl:
     def action(self, name, value=None):
         if name not in self.ACTIONS:
             return {"ok": False, "message": "Aksi tidak dikenal"}
+        if name == "sync":
+            if not isinstance(value, dict):
+                return {"ok": False, "message": "Data sinkronisasi tidak valid"}
+            track_id = (value.get("id") or "").strip()
+            current = self.current() or {}
+            current_id = current.get("id", "")
+            if track_id and current_id and track_id != current_id:
+                return {"ok": True, "applied": False}
+            pos_val = dur_val = paused_val = None
+            raw_pos = value.get("position")
+            if raw_pos not in (None, ""):
+                try:
+                    pos_val = float(raw_pos)
+                except (TypeError, ValueError):
+                    pos_val = None
+            raw_dur = value.get("duration")
+            if raw_dur not in (None, ""):
+                try:
+                    dur_val = float(raw_dur)
+                except (TypeError, ValueError):
+                    dur_val = None
+            raw_paused = value.get("paused")
+            if raw_paused not in (None, ""):
+                paused_val = str(raw_paused).lower() in ("1", "true", "yes")
+            sync_fn = getattr(self.player, "sync", None)
+            if callable(sync_fn):
+                sync_fn(position=pos_val, duration=dur_val, paused=paused_val)
+            return {"ok": True, "applied": True}
         if name == "seek":
             try:
                 target = float(value)
@@ -1147,10 +1302,15 @@ def main():
         tr = threading.Thread(target=resolve_first, daemon=True)
         tr.start()
 
-        player = Mpv(build_keys_conf())
-        if player.sock is None:
-            print("Gagal terhubung ke mpv.", file=sys.stderr)
-            return 1
+        use_mpv = os.environ.get("MUSEBOX_MPV") == "1"
+        if use_mpv:
+            player = Mpv(build_keys_conf())
+            if player.sock is None:
+                print("Gagal terhubung ke mpv.", file=sys.stderr)
+                return 1
+        else:
+            player = BrowserPlayer()
+            _write_lock(os.getpid(), None)
 
         tr.join()
         first_url = url_box.get("url")
@@ -1209,7 +1369,10 @@ def main():
         except Exception as exc:
             print(f"⚠ Web player tidak aktif: {exc}", flush=True)
 
-        print("Musebox aktif. Buka web player di browser, atau tekan y/x/b/q di terminal.", flush=True)
+        if use_mpv:
+            print("Musebox aktif. Buka web player di browser, atau tekan y/x/b/q di terminal.", flush=True)
+        else:
+            print("Musebox aktif (browser-only, tanpa mpv). Audio diputar langsung di browser.", flush=True)
         # Play through the local proxy so stale/403 URLs are refreshed the same
         # way for mpv and the browser audio element.
         first_target = f"{stream_base}/stream/{seed_id}" if stream_base else first_url
@@ -1333,7 +1496,7 @@ def main():
         threading.Thread(target=feeder, daemon=True).start()
 
         def monitor():
-            sock = Mpv._connect(timeout=20)
+            sock = None if getattr(player, "browser_only", False) else Mpv._connect(timeout=20)
             last = None
             while player_alive():
                 pos = player.query(sock, "playlist-pos")
