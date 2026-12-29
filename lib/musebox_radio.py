@@ -844,8 +844,24 @@ class RadioControl:
                 return dict(self.entries[pos])
         return None
 
+    def _next_at(self, pos):
+        if not isinstance(pos, int) or pos < 0:
+            return None
+        with self.entries_lock:
+            if pos + 1 < len(self.entries):
+                row = self.entries[pos + 1]
+                if row.get("id"):
+                    return {"id": row["id"], "title": row.get("title", ""),
+                            "artist": row.get("artist", "")}
+        return None
+
     def state(self):
-        track = self.current() or {}
+        pos = self._pos()
+        track = {}
+        if isinstance(pos, int):
+            with self.entries_lock:
+                if 0 <= pos < len(self.entries):
+                    track = dict(self.entries[pos])
         track_id = track.get("id", "")
         data = prefs.load()
         meta = data.get("tracks", {}).get(track_id, {}) if track_id else {}
@@ -854,6 +870,7 @@ class RadioControl:
             "id": track_id,
             "title": track.get("title", "") or track_id,
             "artist": track.get("artist", ""),
+            "next": self._next_at(pos),
             "position": self.player.query(self.player.sock, "time-pos") or 0.0,
             "duration": self.player.query(self.player.sock, "duration") or 0.0,
             "paused": bool(self.player.query(self.player.sock, "pause")),
@@ -951,8 +968,14 @@ class RadioControl:
             self.player.command("set_property", "mute", False)
             return {"ok": True}
         if name == "next":
+            from_id = (value or "").strip() if isinstance(value, str) else ""
+            if from_id:
+                current = self.current() or {}
+                current_id = current.get("id", "")
+                if current_id and current_id != from_id:
+                    return {"ok": True, "skipped": False}
             self.player.command("playlist-next", "force")
-            return {"ok": True}
+            return {"ok": True, "skipped": True}
         if name == "prev":
             self.player.command("playlist-prev", "force")
             return {"ok": True}

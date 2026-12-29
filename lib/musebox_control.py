@@ -368,7 +368,7 @@ def start_server(controller, host="127.0.0.1", port=8765, resolver=None):
                         if name == "seek":
                             position = (params.get("position") or [""])[0]
                             result = controller.action(name, value=position)
-                        elif name in FEEDBACK_ACTIONS and (params.get("id") or params.get("video_id")):
+                        elif (name in FEEDBACK_ACTIONS or name == "next") and (params.get("id") or params.get("video_id")):
                             value = (params.get("id") or params.get("video_id"))[0]
                             result = controller.action(name, value=value)
                         else:

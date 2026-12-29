@@ -109,8 +109,10 @@ class ControlServerTests(unittest.TestCase):
             self.assertEqual(result["ok"], True)
             result = json.loads(urllib.request.urlopen(base + "/action/unlike?id=abc123").read())
             self.assertEqual(result["ok"], True)
+            result = json.loads(urllib.request.urlopen(base + "/action/next?id=abc123").read())
+            self.assertEqual(result["ok"], True)
             self.assertEqual(controller.calls,
-                             ["start:abc123", "next", "seek:42.5", "unlike:abc123"])
+                             ["start:abc123", "next", "seek:42.5", "unlike:abc123", "next:abc123"])
 
             with mock.patch.object(musebox_control, "fetch_art", return_value=b"\xff\xd8jpeg"):
                 with urllib.request.urlopen(base + "/art/abc123.jpg") as art:
@@ -298,10 +300,19 @@ class RadioControlTests(unittest.TestCase):
     def test_queue_returns_upcoming_tracks(self):
         self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
         self.assertEqual(self.control.queue()["upcoming"][0]["id"], "next1")
+        self.assertEqual(self.control.state()["next"]["id"], "next1")
+
+    def test_next_with_from_id_avoids_double_skip(self):
+        self.entries.append({"id": "next1", "title": "Next", "artist": "B"})
+        self.assertEqual(self.control.action("next", "other")["skipped"], False)
+        self.assertEqual(self.player.commands, [])
+        self.assertEqual(self.control.action("next", "abc")["skipped"], True)
+        self.assertEqual(self.player.commands[-1], ("playlist-next", "force"))
 
     def test_queue_is_empty_while_mpv_is_idle(self):
         self.player.props["playlist-pos"] = -1
         self.assertEqual(self.control.queue()["upcoming"], [])
+        self.assertIsNone(self.control.state()["next"])
 
     def test_pending_ahead_handles_idle_and_unknown_values(self):
         self.assertEqual(musebox_radio.pending_ahead(-1, 4), 0)

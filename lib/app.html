@@ -597,7 +597,7 @@ const AUDIO_KEY = "musebox:audio-ready";
 const S = {
   data: null, state: null, audioReady: false, audioTrackId: "", mediaTrackId: "",
   audioLoadToken: 0, seeking: false, lastSeek: null, lastAudioToast: 0,
-  endedFor: "", queueFor: "", queueSig: "",
+  endedFor: "", queueFor: "", queueSig: "", nextTrack: null, advancingTo: null,
   stopped: false, stoppedPid: null, starting: null, startSeq: 0, startTimer: null,
   stateSeq: 0, homeSeq: 0, homeAt: 0, queueSeq: 0, serverPid: null,
   searchSeq: 0, searchQuery: "", searchedQuery: "",
@@ -950,7 +950,7 @@ async function startStation(row) {
     if (s && s.id === target && s.pid !== prevPid) {
       clearInterval(timer); S.startTimer = null; S.starting = null; syncPlayingIndicators();
       S.serverPid = s.pid; S.stopped = false; S.stoppedPid = null;
-      S.audioTrackId = ""; S.endedFor = "";
+      S.audioTrackId = ""; S.endedFor = ""; S.nextTrack = null; S.advancingTo = null;
       S.mediaTrackId = ""; S.queueFor = ""; S.queueSig = "";
       if (S.audioReady) { try { await fetch("/action/browser-audio", { cache: "no-store" }); } catch (e) {} }
       go("player");
@@ -968,6 +968,8 @@ function failBrowserAudio(showToast) {
   const hadAudio = S.audioReady;
   S.audioReady = false;
   S.audioTrackId = "";
+  S.nextTrack = null;
+  S.advancingTo = null;
   S.seeking = false;
   S.audioLoadToken++;
   try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (e) {}
@@ -1003,12 +1005,18 @@ function syncAudio(s, forceSeek) {
     const wantPlay = !paused;
     const token = ++S.audioLoadToken;
     audio.src = "/stream/" + encodeURIComponent(s.id);
-    audio.load();
-    audio.addEventListener("loadedmetadata", () => {
-      if (token !== S.audioLoadToken) return;
-      if (seekTo > 0 && (!audio.duration || seekTo < audio.duration - 0.5)) { try { audio.currentTime = seekTo; } catch (e) {} }
-      if (wantPlay && S.state && !S.state.paused && S.state.id === s.id) playAudio();
-    }, { once: true });
+    if (wantPlay && !(seekTo > 0)) {
+      // Call play() immediately without waiting for loadedmetadata so mobile
+      // browsers keep the active audio session alive across track changes.
+      if (S.state && !S.state.paused && S.state.id === s.id) playAudio();
+    } else {
+      audio.load();
+      audio.addEventListener("loadedmetadata", () => {
+        if (token !== S.audioLoadToken) return;
+        if (seekTo > 0 && (!audio.duration || seekTo < audio.duration - 0.5)) { try { audio.currentTime = seekTo; } catch (e) {} }
+        if (wantPlay && S.state && !S.state.paused && S.state.id === s.id) playAudio();
+      }, { once: true });
+    }
     return;
   }
   if (S.endedFor === s.id) return;
@@ -1156,8 +1164,18 @@ async function refreshState() {
       $("dock-arm").classList.remove("hidden");
     }
   }
+  if (S.advancingTo) {
+    if (s.id === S.advancingTo.from && Date.now() - S.advancingTo.at < 5000) {
+      // Ignore stale backend state while mpv catches up to the track we
+      // already started synchronously on the locked-screen ended event.
+      return;
+    }
+    S.advancingTo = null;
+  }
   if (S.state && S.state.id !== s.id) S.seeking = false;
   S.state = s;
+  if (s.next && s.next.id) S.nextTrack = s.next;
+  else if (s.next === null) S.nextTrack = null;
   if (S.lastSeek && (s.id !== S.lastSeek.id || Math.abs((Number(s.position) || 0) - S.lastSeek.target) < 2)) {
     S.lastSeek = null;
   }
@@ -1220,7 +1238,7 @@ async function refreshState() {
         artwork: [{ src: location.origin + artwork(s.id), sizes: "512x512", type: "image/jpeg" }]
       });
     }
-    ms.playbackState = (paused || S.endedFor === s.id) ? "paused" : "playing";
+    ms.playbackState = paused ? "paused" : "playing";
     if (duration > 0 && position >= 0 && position <= duration) { try { ms.setPositionState({ duration, position, playbackRate: 1 }); } catch (e) {} }
   }
 }
@@ -1237,6 +1255,7 @@ async function act(name, value) {
       S.stopped = true; S.audioReady = false; S.seeking = false;
       S.state = null; S.serverPid = null; S.endedFor = ""; S.mediaTrackId = "";
       S.queueFor = ""; S.queueSig = ""; S.dockArtId = ""; S.lastSeek = null;
+      S.nextTrack = null; S.advancingTo = null;
       S.audioLoadToken++;
       audio.pause(); audio.removeAttribute("src"); audio.load(); S.audioTrackId = "";
       renderProgress(0, 0);
@@ -1267,6 +1286,7 @@ async function loadQueue() {
     const q = await api("/queue-data");
     if (seq !== S.queueSeq) return;
     const rows = q.upcoming || [];
+    if (rows.length && rows[0] && rows[0].id) S.nextTrack = rows[0];
     S.queueFor = S.state && S.state.id || "";
     const sig = rows.map((row) => row.id).join(",");
     if (sig === S.queueSig && $("p-queue").childElementCount) return;
@@ -1294,7 +1314,45 @@ audio.addEventListener("timeupdate", () => {
   if (!(duration > 0)) return;
   renderProgress(Math.min(audio.currentTime, duration), duration);
 });
-audio.addEventListener("ended", () => { S.endedFor = S.audioTrackId; setTimeout(refreshState, 350); });
+audio.addEventListener("ended", () => {
+  const endedId = S.audioTrackId;
+  const paused = Boolean(S.state && S.state.paused);
+  const next = S.nextTrack && S.nextTrack.id && S.nextTrack.id !== endedId ? S.nextTrack : null;
+  if (S.audioReady && !paused && next) {
+    // Advance synchronously inside ended (like YouTube Music) so mobile
+    // browsers never drop audio focus or freeze on a throttled timer.
+    S.nextTrack = null;
+    S.endedFor = "";
+    S.seeking = false;
+    S.lastSeek = null;
+    S.advancingTo = { id: next.id, from: endedId, at: Date.now() };
+    S.audioTrackId = next.id;
+    S.mediaTrackId = next.id;
+    S.audioLoadToken++;
+    audio.src = "/stream/" + encodeURIComponent(next.id);
+    playAudio();
+    if (ms && typeof MediaMetadata !== "undefined") {
+      ms.metadata = new MediaMetadata({
+        title: next.title || "musebox", artist: next.artist || "", album: "musebox",
+        artwork: [{ src: location.origin + artwork(next.id), sizes: "512x512", type: "image/jpeg" }]
+      });
+      ms.playbackState = "playing";
+    }
+    setText($("p-title"), next.title || next.id);
+    setText($("p-artist"), next.artist || "");
+    setText($("dock-title"), next.title || next.id);
+    setText($("dock-artist"), next.artist || "Unknown artist");
+    updateArtwork(next.id);
+    const docTitle = next.title ? next.title + " · musebox" : "musebox";
+    if (document.title !== docTitle) document.title = docTitle;
+    fetch("/action/next?id=" + encodeURIComponent(endedId), { cache: "no-store" })
+      .then(() => refreshState())
+      .catch(() => refreshState());
+    return;
+  }
+  S.endedFor = endedId;
+  refreshState();
+});
 audio.addEventListener("error", () => {
   if (!S.audioReady || !audio.getAttribute("src")) return;
   const now = Date.now();
